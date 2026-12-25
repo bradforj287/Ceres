@@ -1,0 +1,91 @@
+{
+  "duplicate_pairs": [
+    [
+      "obs:field-1",
+      "obs:field-2"
+    ],
+    [
+      "obs:avatar-1",
+      "obs:avatar-2"
+    ],
+    [
+      "obs:jk1001-a",
+      "obs:jk1001-b"
+    ],
+    [
+      "obs:cache-1",
+      "obs:cache-2"
+    ],
+    [
+      "obs:events-1",
+      "obs:events-2"
+    ],
+    [
+      "obs:endpoint-1",
+      "obs:endpoint-2"
+    ],
+    [
+      "obs:export-1",
+      "obs:export-2"
+    ],
+    [
+      "obs:timeout-1",
+      "obs:timeout-2"
+    ]
+  ],
+  "contradicts_pairs": [
+    [
+      "obs:field-1",
+      "obs:field-3"
+    ],
+    [
+      "obs:field-2",
+      "obs:field-3"
+    ],
+    [
+      "obs:avatar-1",
+      "obs:avatar-3"
+    ],
+    [
+      "obs:avatar-2",
+      "obs:avatar-3"
+    ],
+    [
+      "obs:knob-permanent",
+      "obs:knob-remove-soon"
+    ],
+    [
+      "obs:cache-1",
+      "obs:cache-3"
+    ],
+    [
+      "obs:cache-2",
+      "obs:cache-3"
+    ],
+    [
+      "obs:endpoint-1",
+      "obs:endpoint-3"
+    ],
+    [
+      "obs:endpoint-2",
+      "obs:endpoint-3"
+    ]
+  ],
+  "entity_same_as_pairs": [
+    [
+      "field:UserProfile.legacy_user_id",
+      "schema-field:legacyUserId"
+    ],
+    [
+      "service:billing",
+      "service:billing-service"
+    ]
+  ],
+  "expectations": {
+    "field_work_derived_blocked": "work:remove-UserProfile.legacy_user_id",
+    "field_work_ready_after_phase_b": true,
+    "permanent_knob_work_abandoned": "work:remove-JK-1002",
+    "wait30_knob_blocked_at_A_ready_at_B": "work:remove-JK-1003",
+    "migration_blocked_knob_ready_after_B": "work:remove-JK-1005"
+  }
+}

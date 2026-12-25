@@ -1,0 +1,5 @@
+# Ceres PoC dependencies. The deterministic test suite and the
+# stub/hash demo mode need only numpy; sentence-transformers pulls
+# torch for real embedding models (BGE-M3 by default).
+numpy>=1.26
+sentence-transformers>=2.7

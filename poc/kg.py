@@ -1,0 +1,1684 @@
+#!/usr/bin/env python3
+"""Knowledge-graph proof of concept.
+
+Three node kinds + typed edges:
+  entities      durable things with identity (knob, service, schema field, ...)
+  observations  immutable, append-only claims (text, author, provenance, embedding)
+  work_items    derived, disposable units of actionable work with a lifecycle
+  edges         typed, directed assertions with provenance + confidence
+
+Write path is cheap (embed + store, no judge). The offline sweep is the
+garbage collector: embedding shortlists -> judge -> typed edges. A wrong
+merge is a deletable edge, never destroyed data.
+
+Structured ingestion (sync-flags) is a separate deterministic write path:
+a structured source of truth upserts entities by canonical ID and creates
+work items by rule, no judge involved.
+
+Usage: python kg.py --help ; python kg.py demo
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import sys
+import time
+import urllib.request
+from datetime import datetime, timedelta, timezone
+
+# --------------------------------------------------------------------------
+# Embeddings (pluggable). Default: MiniLM via sentence-transformers, CPU.
+# A deterministic hashing embedder exists ONLY so the code can be exercised
+# where sentence-transformers is unavailable; it is not a semantic model.
+# --------------------------------------------------------------------------
+
+DEFAULT_MODEL = "BAAI/bge-m3"  # chosen 2026-12-24: 8192-token window covers 500-word cap
+
+# Design decision: 500-word cap on ALL free-form text that
+# gets embedded — observation text, entity name+description, work-item
+# title+description. ~500 words ≈ 670 tokens, so the embedding model must
+# natively cover that window (no silent truncation, ever: reject at write).
+# Rationale: atomicity (one claim per observation), dilution (long texts
+# average away the signal), truncation (text past the model window is
+# invisible to similarity search). Structured fields (IDs, status,
+# timestamps, provenance refs) are exempt — they are not embedded.
+MAX_FREE_FORM_WORDS = 500
+
+
+def check_word_cap(text: str, what: str) -> None:
+    n = len(text.split())
+    if n > MAX_FREE_FORM_WORDS:
+        raise ValueError(
+            f"{what} is {n} words, over the {MAX_FREE_FORM_WORDS}-word cap for "
+            f"embedded free-form text. Split it into atomic observations or "
+            f"shorten it; text is never silently truncated.")
+
+
+class Embedder:
+    name = "abstract"
+
+    def encode(self, texts: list[str]):
+        raise NotImplementedError
+
+
+class STEmbedder(Embedder):
+    def __init__(self, model: str = DEFAULT_MODEL):
+        # Project-local HF cache so runs are self-contained / offline-capable.
+        here = os.path.dirname(os.path.abspath(__file__))
+        os.environ.setdefault("HF_HOME", os.path.join(here, ".hf-cache"))
+        # Reuse constellation-lab's cache if present (weights already there).
+        sibling = os.path.join(here, "..", "constellation-lab", ".hf-cache")
+        if not os.path.isdir(os.environ["HF_HOME"]) and os.path.isdir(sibling):
+            os.environ["HF_HOME"] = os.path.abspath(sibling)
+        from sentence_transformers import SentenceTransformer
+
+        self.name = model
+        self.model = SentenceTransformer(model, device="cpu")
+
+    def encode(self, texts):
+        import numpy as np
+
+        v = self.model.encode(texts, normalize_embeddings=True)
+        return np.asarray(v, dtype="float32")
+
+
+class HashEmbedder(Embedder):
+    """Bag-of-words hashing vectors. Test scaffolding, NOT semantic."""
+
+    name = "hash-bow (non-semantic test embedder)"
+    dim = 384
+
+    def encode(self, texts):
+        import numpy as np
+
+        out = np.zeros((len(texts), self.dim), dtype="float32")
+        for i, t in enumerate(texts):
+            for tok in re.findall(r"[a-z0-9_]+", t.lower()):
+                h = int(hashlib.md5(tok.encode()).hexdigest(), 16)
+                out[i, h % self.dim] += 1.0
+            n = float((out[i] ** 2).sum() ** 0.5)
+            if n:
+                out[i] /= n
+        return out
+
+
+def get_embedder(model: str) -> Embedder:
+    if model == "hash":
+        return HashEmbedder()
+    return STEmbedder(model)
+
+
+def vec_to_blob(v) -> bytes:
+    import numpy as np
+
+    return np.asarray(v, dtype="float32").tobytes()
+
+
+def blob_to_vec(b: bytes):
+    import numpy as np
+
+    return np.frombuffer(b, dtype="float32")
+
+
+# --------------------------------------------------------------------------
+# Judge (pluggable). Interface: classify(text_a, text_b, kind) -> dict with
+# verdict in {duplicate, contradicts, related, unrelated} for observations,
+# {same_as, related, unrelated} for entities; plus confidence, raw, latency.
+# --------------------------------------------------------------------------
+
+JUDGE_PROMPT = """You are the dedup judge for a knowledge graph. Two {kind} records follow.
+Classify their relationship. Definitions:
+- duplicate: they assert the same fact / call for the same change, same target, same conditions, just worded differently.
+- contradicts: they are about the same target but assert incompatible facts or opposite recommendations (e.g. remove X vs keep X).
+- related: same topic/target area but different facts; neither duplicates nor contradicts.
+- unrelated: different topics.
+
+Record A: {a}
+Record B: {b}
+
+Reply with ONLY a JSON object, no other text:
+{{"verdict": "duplicate|contradicts|related|unrelated", "confidence": 0.0-1.0, "reason": "one short sentence"}}"""
+
+ENTITY_PROMPT = """You are the entity-resolution judge for a knowledge graph. Two entity records follow.
+Classify: "same_as" if they denote the very same real-world thing (same field/service/flag, possibly named differently), "related" if distinct but connected things, "unrelated" otherwise.
+
+Entity A: {a}
+Entity B: {b}
+
+Reply with ONLY a JSON object, no other text:
+{{"verdict": "same_as|related|unrelated", "confidence": 0.0-1.0, "reason": "one short sentence"}}"""
+
+WORK_PROMPT = """You are the work-item dedup judge for a knowledge graph. Record A is a proposed work item; Record B is an existing open work item.
+Classify:
+- duplicate: they call for the same change to the same target; doing one makes the other moot.
+- depends_on: distinct work, but A cannot start until B is done (B unblocks A).
+- related: same target area but distinct, independently doable work.
+- unrelated: different work.
+
+Proposed work A: {a}
+Existing work B: {b}
+
+Reply with ONLY a JSON object, no other text:
+{{"verdict": "duplicate|depends_on|related|unrelated", "confidence": 0.0-1.0, "reason": "one short sentence"}}"""
+
+
+def parse_verdict(raw: str, allowed: set[str]) -> dict | None:
+    """Robustly extract the JSON verdict; None on parse failure."""
+    if not raw:
+        return None
+    m = re.search(r"\{.*\}", raw, re.S)
+    if not m:
+        return None
+    try:
+        d = json.loads(m.group(0))
+    except Exception:
+        # try trimming to first balanced object
+        try:
+            d = json.loads(m.group(0)[: m.group(0).rindex("}") + 1])
+        except Exception:
+            return None
+    v = str(d.get("verdict", "")).strip().lower()
+    if v not in allowed:
+        return None
+    try:
+        conf = float(d.get("confidence", 0.5))
+    except Exception:
+        conf = 0.5
+    return {"verdict": v, "confidence": max(0.0, min(1.0, conf)),
+            "reason": str(d.get("reason", ""))[:300]}
+
+
+class LocalModelJudge:
+    """Judge backed by any OpenAI-compatible chat endpoint: a local
+    model served by Ollama / llama.cpp / vLLM, or a cheap remote
+    model behind the same API shape.
+
+    Configure with environment variables:
+      CERES_LLM_BASE_URL  default http://127.0.0.1:11434/v1 (Ollama)
+      CERES_LLM_MODEL     default llama3.1
+      CERES_LLM_API_KEY   optional bearer token for remote endpoints
+    The server is yours to run; this class only checks reachability.
+    """
+
+    name = "local-model"
+
+    def __init__(self, base_url=None, model=None):
+        self.base = (base_url or os.environ.get(
+            "CERES_LLM_BASE_URL", "http://127.0.0.1:11434/v1")).rstrip("/")
+        self.model = model or os.environ.get("CERES_LLM_MODEL", "llama3.1")
+        self.parse_failures = 0
+        self.calls = 0
+
+    def start(self):
+        try:
+            urllib.request.urlopen(self.base + "/models", timeout=5)
+        except Exception as e:
+            raise RuntimeError(
+                f"LLM endpoint {self.base} unreachable ({e}). Start a "
+                "local model server (e.g. `ollama serve`) or set "
+                "CERES_LLM_BASE_URL / CERES_LLM_MODEL, or use "
+                "--judge stub for plumbing-only runs.")
+
+    def close(self):
+        pass
+
+    def _ask(self, prompt: str) -> str:
+        body = json.dumps({
+            "model": self.model,
+            "messages": [{"role": "user", "content": prompt}],
+            "max_tokens": 400,
+        }).encode()
+        headers = {"Content-Type": "application/json"}
+        key = os.environ.get("CERES_LLM_API_KEY")
+        if key:
+            headers["Authorization"] = f"Bearer {key}"
+        req = urllib.request.Request(
+            self.base + "/chat/completions", data=body, headers=headers)
+        with urllib.request.urlopen(req, timeout=300) as r:
+            d = json.load(r)
+        return d["choices"][0]["message"]["content"]
+
+    def classify(self, a: str, b: str, kind: str = "observation") -> dict:
+        if kind == "entity":
+            prompt = ENTITY_PROMPT.format(a=a, b=b)
+            allowed = {"same_as", "related", "unrelated"}
+        elif kind == "work_item":
+            prompt = WORK_PROMPT.format(a=a, b=b)
+            allowed = {"duplicate", "depends_on", "related", "unrelated"}
+        else:
+            prompt = JUDGE_PROMPT.format(kind="observation", a=a, b=b)
+            allowed = {"duplicate", "contradicts", "related", "unrelated"}
+        t0 = time.time()
+        raw = self._ask(prompt)
+        latency = time.time() - t0
+        self.calls += 1
+        parsed = parse_verdict(raw, allowed)
+        if parsed is None:
+            self.parse_failures += 1
+            return {"verdict": "unrelated", "confidence": 0.0, "reason": "parse failure",
+                    "raw": raw, "latency_s": latency, "parse_failure": True}
+        parsed.update(raw=raw, latency_s=latency, parse_failure=False)
+        return parsed
+
+
+class StubJudge:
+    """Deterministic lexical stub with the real interface. Fallback only —
+    used if no LLM endpoint is available; results with it prove plumbing, not
+    judge quality."""
+
+    name = "stub (lexical, fallback)"
+
+    def __init__(self):
+        self.parse_failures = 0
+        self.calls = 0
+
+    def start(self):
+        pass
+
+    def close(self):
+        pass
+
+    def classify(self, a, b, kind="observation"):
+        t0 = time.time()
+        self.calls += 1
+        ta = set(re.findall(r"[a-z0-9_]+", a.lower()))
+        tb = set(re.findall(r"[a-z0-9_]+", b.lower()))
+        jac = len(ta & tb) / max(1, len(ta | tb))
+        neg = {"keep", "retain", "never", "not", "permanent", "still"}
+        flip = bool((ta ^ tb) & neg) and jac > 0.25
+        if kind == "entity":
+            verdict = "same_as" if jac > 0.45 else ("related" if jac > 0.15 else "unrelated")
+        elif kind == "work_item":
+            verdict = "duplicate" if jac > 0.45 else ("related" if jac > 0.15 else "unrelated")
+        elif flip:
+            verdict = "contradicts"
+        elif jac > 0.45:
+            verdict = "duplicate"
+        elif jac > 0.15:
+            verdict = "related"
+        else:
+            verdict = "unrelated"
+        return {"verdict": verdict, "confidence": round(min(0.95, jac + 0.2), 2),
+                "reason": f"jaccard={jac:.2f}", "raw": "", "latency_s": time.time() - t0,
+                "parse_failure": False}
+
+
+def get_judge(name: str):
+    if name == "local":
+        return LocalModelJudge()
+    if name == "stub":
+        return StubJudge()
+    raise ValueError(f"unknown judge {name}")
+
+
+# --------------------------------------------------------------------------
+# Store
+# --------------------------------------------------------------------------
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS entities(
+  id TEXT PRIMARY KEY, kind TEXT, name TEXT, description TEXT,
+  canonical_id TEXT, attrs TEXT, embedding BLOB, embedding_model TEXT,
+  source TEXT, created_at TEXT, updated_at TEXT);
+CREATE TABLE IF NOT EXISTS observations(
+  id TEXT PRIMARY KEY, text TEXT, author TEXT, author_kind TEXT,
+  provenance TEXT, embedding BLOB, embedding_model TEXT,
+  canonical_id TEXT, status TEXT DEFAULT 'active', created_at TEXT,
+  valid_from TEXT, valid_until TEXT);
+CREATE TABLE IF NOT EXISTS work_items(
+  id TEXT PRIMARY KEY, type TEXT, title TEXT, description TEXT DEFAULT '',
+  status TEXT, claimer TEXT,
+  preconditions TEXT, entity_id TEXT, created_by TEXT,
+  resolution_obs_id TEXT, created_at TEXT, updated_at TEXT,
+  embedding BLOB, embedding_model TEXT, canonical_id TEXT);
+CREATE TABLE IF NOT EXISTS edges(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  src_kind TEXT, src_id TEXT, dst_kind TEXT, dst_id TEXT, type TEXT,
+  asserted_by TEXT, confidence REAL, evidence TEXT, created_at TEXT,
+  valid_from TEXT, valid_until TEXT,
+  UNIQUE(src_kind, src_id, dst_kind, dst_id, type));
+CREATE TABLE IF NOT EXISTS judge_cache(
+  pair_hash TEXT PRIMARY KEY, kind TEXT, a_id TEXT, b_id TEXT,
+  verdict TEXT, confidence REAL, judge TEXT, raw TEXT,
+  latency_s REAL, created_at TEXT);
+CREATE TABLE IF NOT EXISTS sweep_log(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT, ts TEXT,
+  action TEXT, detail TEXT);
+"""
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+class KG:
+    def __init__(self, db_path: str, embedder: Embedder):
+        self.db = sqlite3.connect(db_path)
+        self.db.row_factory = sqlite3.Row
+        self.db.executescript(SCHEMA)
+        self._migrate()
+        self.embedder = embedder
+        self.fts5 = self._init_fts()
+
+    def _migrate(self):
+        """Additive migrations so older PoC DBs keep working. Temporal
+        validity: edges/observations carry valid_from/valid_until;
+        contradictions invalidate (valid_until set) rather than delete."""
+        cols = {}
+        for t in ("edges", "observations", "work_items"):
+            cols[t] = {r[1] for r in self.db.execute(f"PRAGMA table_info({t})")}
+        adds = [("edges", "valid_from"), ("edges", "valid_until"),
+                ("observations", "valid_from"), ("observations", "valid_until"),
+                ("work_items", "embedding"), ("work_items", "embedding_model"),
+                ("work_items", "canonical_id")]
+        for t, c in adds:
+            if c not in cols[t]:
+                typ = "BLOB" if c == "embedding" else "TEXT"
+                self.db.execute(f"ALTER TABLE {t} ADD COLUMN {c} {typ}")
+        self.db.execute("UPDATE observations SET valid_from=created_at "
+                        "WHERE valid_from IS NULL")
+        self.db.execute("UPDATE edges SET valid_from=created_at "
+                        "WHERE valid_from IS NULL")
+        self.db.commit()
+
+    def _init_fts(self) -> bool:
+        """Derived BM25 index (SQLite FTS5). Rebuildable from stored text;
+        never source of truth. tokenchars '_' keeps identifiers like
+        legacy_status_code as single tokens (exact-identifier search)."""
+        try:
+            self.db.execute(
+                "CREATE VIRTUAL TABLE IF NOT EXISTS search_index USING fts5("
+                "kind, ref_id, text, tokenize=\"unicode61 tokenchars '_'\")")
+            self.db.commit()
+            return True
+        except sqlite3.OperationalError:
+            return False
+
+    # -- helpers -----------------------------------------------------------
+    def _embed(self, text: str) -> bytes:
+        return vec_to_blob(self.embedder.encode([text])[0])
+
+    def add_edge(self, src_kind, src_id, dst_kind, dst_id, type_,
+                 asserted_by, confidence=1.0, evidence=None,
+                 valid_from=None) -> bool:
+        cur = self.db.execute(
+            "INSERT OR IGNORE INTO edges(src_kind,src_id,dst_kind,dst_id,type,"
+            "asserted_by,confidence,evidence,created_at,valid_from) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?)",
+            (src_kind, src_id, dst_kind, dst_id, type_, asserted_by, confidence,
+             json.dumps(evidence or {}), now_iso(), valid_from or now_iso()))
+        self.db.commit()
+        return cur.rowcount > 0
+
+    # -- entities ----------------------------------------------------------
+    def add_entity(self, id, kind, name, description="", attrs=None,
+                   source="agent", upsert=False) -> str:
+        check_word_cap(f"{name} {description}", f"entity {id} name+description")
+        text = f"{kind}: {name}. {description}".strip()
+        emb = self._embed(text)
+        row = self.db.execute("SELECT id FROM entities WHERE id=?", (id,)).fetchone()
+        if row and not upsert:
+            return id
+        if row:
+            self.db.execute(
+                "UPDATE entities SET kind=?,name=?,description=?,attrs=?,"
+                "embedding=?,embedding_model=?,source=?,updated_at=? WHERE id=?",
+                (kind, name, description, json.dumps(attrs or {}), emb,
+                 self.embedder.name, source, now_iso(), id))
+        else:
+            self.db.execute(
+                "INSERT INTO entities(id,kind,name,description,canonical_id,attrs,"
+                "embedding,embedding_model,source,created_at,updated_at) "
+                "VALUES(?,?,?,?,NULL,?,?,?,?,?,?)",
+                (id, kind, name, description, json.dumps(attrs or {}), emb,
+                 self.embedder.name, source, now_iso(), now_iso()))
+        self.db.commit()
+        return id
+
+    # -- observations ------------------------------------------------------
+    def observe(self, id, text, author, author_kind="agent", provenance=None,
+                about=(), created_at=None, hint_threshold=0.85) -> dict:
+        """Cheap write path: embed + store, no judge. Returns a possible-
+        duplicate hint if the nearest neighbor is very similar; the write
+        is accepted regardless."""
+        check_word_cap(text, f"observation {id}")
+        emb_vec = self.embedder.encode([text])[0]
+        hint = None
+        rows = self.db.execute(
+            "SELECT id, embedding FROM observations WHERE embedding IS NOT NULL").fetchall()
+        if rows:
+            import numpy as np
+
+            mat = np.stack([blob_to_vec(r["embedding"]) for r in rows])
+            sims = mat @ emb_vec
+            i = int(sims.argmax())
+            if float(sims[i]) >= hint_threshold:
+                hint = {"possible_duplicate_of": rows[i]["id"],
+                        "similarity": round(float(sims[i]), 3)}
+        self.db.execute(
+            "INSERT OR REPLACE INTO observations(id,text,author,author_kind,"
+            "provenance,embedding,embedding_model,canonical_id,status,created_at,"
+            "valid_from) VALUES(?,?,?,?,?,?,?,NULL,'active',?,?)",
+            (id, text, author, author_kind, json.dumps(provenance or {}),
+             vec_to_blob(emb_vec), self.embedder.name, created_at or now_iso(),
+             created_at or now_iso()))
+        self.db.commit()
+        for ent in about:
+            self.add_edge("observation", id, "entity", ent, "about", author,
+                          valid_from=created_at or now_iso())
+        return {"id": id, "hint": hint}
+
+    # -- work items --------------------------------------------------------
+    def propose_work(self, id, type_, title, entity_id=None, created_by="sweep",
+                     preconditions=None, status="proposed", justified_by=(),
+                     description="") -> str:
+        check_word_cap(f"{title} {description}", f"work item {id} title+description")
+        existing = self.db.execute("SELECT id FROM work_items WHERE id=?", (id,)).fetchone()
+        if existing:
+            return id
+        self.db.execute(
+            "INSERT INTO work_items(id,type,title,description,status,claimer,"
+            "preconditions,entity_id,created_by,resolution_obs_id,created_at,"
+            "updated_at,embedding,embedding_model) "
+            "VALUES(?,?,?,?,?,NULL,?,?,?,?,?,?,?,?)",
+            (id, type_, title, description, status,
+             json.dumps(preconditions or []),
+             entity_id, created_by, None, now_iso(), now_iso(),
+             self._embed(f"{title}. {description}".strip()), self.embedder.name))
+        self.db.commit()
+        if entity_id:
+            self.add_edge("work_item", id, "entity", entity_id, "about", created_by)
+        for obs in justified_by:
+            self.add_edge("observation", obs, "work_item", id, "justifies", created_by)
+        return id
+
+    def set_work_status(self, id, status, claimer=None, resolution_obs_id=None):
+        self.db.execute(
+            "UPDATE work_items SET status=?, claimer=COALESCE(?,claimer), "
+            "resolution_obs_id=COALESCE(?,resolution_obs_id), updated_at=? WHERE id=?",
+            (status, claimer, resolution_obs_id, now_iso(), id))
+        self.db.commit()
+        if status == "abandoned":
+            self._resurface_duplicates(id)
+
+    def _resurface_duplicates(self, canonical_id):
+        """If a canonical work item is abandoned, duplicates merged into
+        it resurface as proposed for revalidation instead of being
+        silently lost with it. The duplicates edge closes (valid_until);
+        nothing was deleted, so unmerging is exact."""
+        for r in self.db.execute(
+                "SELECT id FROM work_items WHERE canonical_id=? "
+                "AND status='duplicate'", (canonical_id,)).fetchall():
+            self.db.execute(
+                "UPDATE work_items SET status='proposed', canonical_id=NULL, "
+                "updated_at=? WHERE id=?", (now_iso(), r["id"]))
+            self.db.execute(
+                "UPDATE edges SET valid_until=? WHERE type='duplicates' "
+                "AND src_kind='work_item' AND src_id=? AND dst_id=? "
+                "AND valid_until IS NULL", (now_iso(), r["id"], canonical_id))
+        self.db.commit()
+
+    # -- work-item dedup ---------------------------------------------------
+    # Uniform dedup principle: every text-bearing object (entities,
+    # observations, work items) gets the same treatment — shortlist,
+    # judge, merge-by-pointer, nothing deleted. Work items differ only
+    # in identity: structured-lane work carries a HARD identity key
+    # (type + canonical target entity); mined work arrives SOFT
+    # (own-words title, maybe vague type, maybe alias/missing entity
+    # link). Exact check first (deterministic, no judge), fuzzy
+    # search+judge second.
+    OPEN_WORK_STATUSES = ("proposed", "ready", "blocked", "claimed")
+
+    def canonical_entity_id(self, entity_id):
+        """Resolve an entity id through same_as aliases to canonical."""
+        seen = set()
+        cur = entity_id
+        while cur and cur not in seen:
+            seen.add(cur)
+            row = self.db.execute(
+                "SELECT canonical_id FROM entities WHERE id=?", (cur,)).fetchone()
+            if not row or not row["canonical_id"]:
+                return cur
+            cur = row["canonical_id"]
+        return cur
+
+    @staticmethod
+    def normalize_work_type(type_, entity_kind=None, title=""):
+        t = re.sub(r"[\s_]+", "-", (type_ or "cleanup").strip().lower())
+        aliases = {"remove-flag": "flag-removal", "flag-remove": "flag-removal",
+                   "remove-field": "field-removal", "field-remove": "field-removal",
+                   "deletion": "cleanup", "delete": "cleanup"}
+        t = aliases.get(t, t)
+        # A miner that calls flag/field removal "cleanup" still means
+        # removal; normalize from target kind + title verb so the exact
+        # identity key can fire deterministically.
+        if t == "cleanup" and re.search(r"\b(remove|delete|drop)\b",
+                                        title.lower()):
+            if entity_kind == "knob":
+                t = "flag-removal"
+            elif entity_kind == "field":
+                t = "field-removal"
+        return t
+
+    def _entity_kind(self, entity_id):
+        if not entity_id:
+            return None
+        r = self.db.execute("SELECT kind FROM entities WHERE id=?",
+                            (entity_id,)).fetchone()
+        return r["kind"] if r else None
+
+    def work_identity_key(self, type_, entity_id, title=""):
+        """(normalized type, canonical entity) or None if no entity link
+        (soft identity too soft for an exact check)."""
+        if not entity_id:
+            return None
+        canon = self.canonical_entity_id(entity_id)
+        return (self.normalize_work_type(type_, self._entity_kind(canon), title),
+                canon)
+
+    def find_exact_work_duplicate(self, type_, entity_id, title="",
+                                  exclude_id=None):
+        key = self.work_identity_key(type_, entity_id, title)
+        if key is None:
+            return None
+        ph = ",".join("?" * len(self.OPEN_WORK_STATUSES))
+        for w in self.db.execute(
+                f"SELECT * FROM work_items WHERE status IN ({ph})",
+                self.OPEN_WORK_STATUSES):
+            if w["id"] == exclude_id:
+                continue
+            if self.work_identity_key(w["type"], w["entity_id"],
+                                      w["title"]) == key:
+                return dict(w)
+        return None
+
+    def _attach_justifications(self, work_id, obs_ids, asserted_by):
+        for obs in obs_ids or ():
+            self.add_edge("observation", obs, "work_item", work_id,
+                          "justifies", asserted_by)
+
+    def merge_work_items(self, canonical_id, loser_id, asserted_by,
+                         reason="", confidence=1.0) -> dict:
+        """Merge loser into canonical: duplicates edge loser->canonical,
+        justification observations reattach, loser's preconditions carry
+        over (a blocked duplicate must not unblock the canonical),
+        loser leaves default views (status='duplicate'). Reversible:
+        abandoning the canonical resurfaces the loser (see
+        _resurface_duplicates)."""
+        if canonical_id == loser_id:
+            return {"canonical": canonical_id, "duplicate": loser_id,
+                    "merged": False}
+        loser = self.db.execute("SELECT * FROM work_items WHERE id=?",
+                                (loser_id,)).fetchone()
+        canon = self.db.execute("SELECT * FROM work_items WHERE id=?",
+                                (canonical_id,)).fetchone()
+        if not loser or not canon or loser["status"] == "duplicate":
+            return {"canonical": canonical_id, "duplicate": loser_id,
+                    "merged": False}
+        justifying = [r[0] for r in self.db.execute(
+            "SELECT src_id FROM edges WHERE type='justifies' "
+            "AND dst_kind='work_item' AND dst_id=?", (loser_id,))]
+        self._attach_justifications(canonical_id, justifying, asserted_by)
+        cpre = json.loads(canon["preconditions"] or "[]")
+        seen = {json.dumps(p, sort_keys=True) for p in cpre}
+        for p in json.loads(loser["preconditions"] or "[]"):
+            if json.dumps(p, sort_keys=True) not in seen:
+                cpre.append(p)
+        status = canon["status"]
+        if cpre and status in ("proposed", "ready"):
+            status = "blocked"
+        self.db.execute(
+            "UPDATE work_items SET preconditions=?, status=?, updated_at=? "
+            "WHERE id=?", (json.dumps(cpre), status, now_iso(), canonical_id))
+        self.db.execute(
+            "UPDATE work_items SET status='duplicate', canonical_id=?, "
+            "updated_at=? WHERE id=?", (canonical_id, now_iso(), loser_id))
+        self.db.commit()
+        self.add_edge("work_item", loser_id, "work_item", canonical_id,
+                      "duplicates", asserted_by, confidence,
+                      {"reason": reason, "prior_status": loser["status"]})
+        return {"canonical": canonical_id, "duplicate": loser_id,
+                "merged": True, "justifications_moved": justifying}
+
+    @staticmethod
+    def work_canonical_rank(w):
+        """Canonical selection: structured lane beats mined/rule,
+        claimed beats blocked/ready beats proposed, older beats newer."""
+        created_by = w["created_by"] or ""
+        lane = 0 if created_by.startswith("structured-sync") else 1
+        status_rank = {"claimed": 0, "blocked": 1, "ready": 1,
+                       "proposed": 2}.get(w["status"], 3)
+        return (lane, status_rank, w["created_at"] or "", w["id"])
+
+    def propose_work_deduped(self, id, type_, title, entity_id=None,
+                             created_by="miner", preconditions=None,
+                             status="proposed", justified_by=(),
+                             description="", judge=None) -> dict:
+        """Miner entry point: exact check, then fuzzy search+judge,
+        then create. Returns an action record; on merge the proposal
+        is NOT created and its evidence attaches to the canonical."""
+        entity_id = self.canonical_entity_id(entity_id) if entity_id else None
+        type_ = self.normalize_work_type(
+            type_, self._entity_kind(entity_id), title)
+        exact = self.find_exact_work_duplicate(type_, entity_id, title,
+                                               exclude_id=id)
+        if exact:
+            self._attach_justifications(exact["id"], justified_by, created_by)
+            # Carry blocking preconditions onto the canonical so a
+            # blocked proposal cannot leave canonical work claimable.
+            if preconditions:
+                cpre = json.loads(exact["preconditions"] or "[]")
+                seen = {json.dumps(p, sort_keys=True) for p in cpre}
+                cpre += [p for p in preconditions
+                         if json.dumps(p, sort_keys=True) not in seen]
+                st = exact["status"]
+                if st in ("proposed", "ready"):
+                    st = "blocked"
+                self.db.execute(
+                    "UPDATE work_items SET preconditions=?, status=?, "
+                    "updated_at=? WHERE id=?",
+                    (json.dumps(cpre), st, now_iso(), exact["id"]))
+                self.db.commit()
+            return {"action": "merged_exact", "work_item": exact["id"],
+                    "proposed_id": id, "title": title,
+                    "identity_key": [type_, entity_id],
+                    "skipped": f"exact duplicate of {exact['id']}"}
+        related = []
+        if judge is not None:
+            draft = f"{type_}: {title}. {description}".strip()
+            for hit in self.search(draft, k=5, kinds=("work_item",)):
+                w = self.db.execute("SELECT * FROM work_items WHERE id=?",
+                                    (hit["id"],)).fetchone()
+                if (not w or w["id"] == id
+                        or w["status"] not in self.OPEN_WORK_STATUSES):
+                    continue
+                v = judge.classify(
+                    draft, f"{w['type']}: {w['title']}. {w['description']}",
+                    kind="work_item")
+                if v["verdict"] == "duplicate":
+                    self._attach_justifications(w["id"], justified_by,
+                                                created_by)
+                    return {"action": "merged_fuzzy", "work_item": w["id"],
+                            "proposed_id": id, "title": title,
+                            "confidence": v["confidence"],
+                            "reason": v.get("reason", ""),
+                            "skipped": f"fuzzy duplicate of {w['id']}"}
+                if v["verdict"] in ("depends_on", "related"):
+                    related.append((dict(w), v))
+                    if v["verdict"] == "depends_on":
+                        break
+        self.propose_work(id, type_, title, entity_id=entity_id,
+                          created_by=created_by, preconditions=preconditions,
+                          status=status, justified_by=justified_by,
+                          description=description)
+        deps = []
+        for w, v in related:
+            if v["verdict"] == "depends_on":
+                # Proposal cannot start until existing work is done.
+                pre = json.loads(self.db.execute(
+                    "SELECT preconditions FROM work_items WHERE id=?",
+                    (id,)).fetchone()[0] or "[]")
+                if not any(p.get("kind") == "depends_on"
+                           and p.get("work_item") == w["id"] for p in pre):
+                    pre.append({"kind": "depends_on", "work_item": w["id"],
+                                "rule": v.get("reason", "judge: blocking")})
+                    self.db.execute(
+                        "UPDATE work_items SET preconditions=?, "
+                        "status='blocked', updated_at=? WHERE id=?",
+                        (json.dumps(pre), now_iso(), id))
+                    self.db.commit()
+                self.add_edge("work_item", id, "work_item", w["id"],
+                              "depends_on", created_by, v["confidence"],
+                              {"reason": v.get("reason", "")})
+                deps.append(w["id"])
+            else:
+                self.add_edge("work_item", id, "work_item", w["id"],
+                              "related", created_by, v["confidence"],
+                              {"reason": v.get("reason", "")})
+        return {"action": "created", "work_item": id, "title": title,
+                "status": "blocked" if deps else status,
+                "depends_on": deps,
+                "related": [w["id"] for w, v in related
+                            if v["verdict"] == "related"]}
+
+    # -- queries -----------------------------------------------------------
+    def observations_about(self, entity_id: str, as_of: str | None = None) -> list[dict]:
+        """Observations about an entity. With as_of (ISO date/datetime),
+        returns what was believed then: asserted on/before as_of and not
+        yet invalidated (valid_until is null or after as_of)."""
+        rows = self.db.execute(
+            "SELECT o.id,o.text,o.author,o.status,o.created_at,o.valid_from,"
+            "o.valid_until,o.canonical_id FROM observations o "
+            "JOIN edges e ON e.src_kind='observation' AND e.src_id=o.id "
+            "AND e.type='about' AND e.dst_kind='entity' AND e.dst_id=? "
+            "ORDER BY o.created_at", (entity_id,)).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            if as_of:
+                vf = (d["valid_from"] or d["created_at"] or "")[:len(as_of)]
+                vu = (d["valid_until"] or "")[:len(as_of)]
+                if vf > as_of or (vu and vu <= as_of):
+                    continue
+                d["live_as_of"] = True
+            out.append(d)
+        return out
+
+    def query_entity(self, entity_id: str, as_of: str | None = None) -> dict:
+        ent = self.db.execute("SELECT * FROM entities WHERE id=?", (entity_id,)).fetchone()
+        if not ent:
+            return {"error": f"no entity {entity_id}"}
+        work = self.db.execute(
+            "SELECT id,type,title,status,claimer,canonical_id FROM work_items "
+            "WHERE entity_id=? AND status!='duplicate'", (entity_id,)).fetchall()
+        contradictions = [dict(r) for r in self.db.execute(
+            "SELECT src_id,dst_id,valid_from,valid_until FROM edges "
+            "WHERE type='contradicts' AND (src_id IN (SELECT src_id FROM edges "
+            "WHERE type='about' AND dst_id=?) OR dst_id IN (SELECT src_id FROM "
+            "edges WHERE type='about' AND dst_id=?))", (entity_id, entity_id))]
+        return {"entity": {k: ent[k] for k in ("id", "kind", "name", "description",
+                                               "canonical_id", "source")},
+                "as_of": as_of,
+                "observations": self.observations_about(entity_id, as_of=as_of),
+                "contradictions": contradictions,
+                "work_items": [dict(r) for r in work]}
+
+    def resolve_contradiction(self, winner_id: str, loser_id: str,
+                              resolved_by: str = "human", at: str | None = None) -> dict:
+        """Resolve a flagged contradiction. The loser is invalidated, not
+        deleted: its valid_until closes at `at`, the contradicts edge
+        closes too, and a supersedes edge records the decision. Open work
+        justified by the loser is abandoned with a reason edge from the
+        winner; work justified by the winner that was blocked on this
+        contradiction has that precondition lifted."""
+        at = at or now_iso()
+        edge = self.db.execute(
+            "SELECT id FROM edges WHERE type='contradicts' AND valid_until IS NULL "
+            "AND ((src_id=? AND dst_id=?) OR (src_id=? AND dst_id=?))",
+            (winner_id, loser_id, loser_id, winner_id)).fetchone()
+        if not edge:
+            raise ValueError(f"no live contradicts edge between {winner_id} and {loser_id}")
+        self.db.execute("UPDATE observations SET valid_until=?, status='invalidated' "
+                        "WHERE id=?", (at, loser_id))
+        self.db.execute("UPDATE edges SET valid_until=? WHERE id=?", (at, edge["id"]))
+        self.db.commit()
+        self.add_edge("observation", winner_id, "observation", loser_id,
+                      "supersedes", resolved_by, 1.0,
+                      {"resolution": "contradiction resolved"}, valid_from=at)
+        abandoned, unblocked = [], []
+        for w in self.db.execute(
+                "SELECT w.id,w.status,w.preconditions FROM work_items w "
+                "JOIN edges e ON e.type='justifies' AND e.dst_kind='work_item' "
+                "AND e.dst_id=w.id WHERE e.src_id=? AND w.status IN "
+                "('proposed','ready','blocked')", (loser_id,)).fetchall():
+            self.set_work_status(w["id"], "abandoned", resolution_obs_id=winner_id)
+            self.add_edge("observation", winner_id, "work_item", w["id"],
+                          "resolved_by", resolved_by, 1.0,
+                          {"reason": f"justifying observation {loser_id} invalidated"},
+                          valid_from=at)
+            abandoned.append(w["id"])
+        for w in self.db.execute(
+                "SELECT w.id,w.status,w.preconditions FROM work_items w "
+                "JOIN edges e ON e.type='justifies' AND e.dst_kind='work_item' "
+                "AND e.dst_id=w.id WHERE e.src_id=?", (winner_id,)).fetchall():
+            pre = json.loads(w["preconditions"] or "[]")
+            kept = [x for x in pre if not (x.get("kind") == "contradiction"
+                    and {x.get("observation"), x.get("with")} == {winner_id, loser_id})]
+            if len(kept) != len(pre):
+                self.db.execute("UPDATE work_items SET preconditions=? WHERE id=?",
+                                (json.dumps(kept), w["id"]))
+                self.db.commit()
+                if w["status"] == "blocked" and not kept:
+                    self.set_work_status(w["id"], "ready")
+                unblocked.append(w["id"])
+        return {"winner": winner_id, "loser": loser_id, "resolved_at": at,
+                "loser_valid_until": at, "work_abandoned": abandoned,
+                "work_unblocked": unblocked}
+
+    # -- hybrid search (embeddings + BM25, reciprocal rank fusion) ---------
+    def _search_docs(self, kinds):
+        docs = []
+        if "observation" in kinds:
+            for r in self.db.execute(
+                    "SELECT id,text,embedding,status FROM observations"):
+                docs.append(("observation", r["id"], r["text"], r["embedding"],
+                             r["status"]))
+        if "entity" in kinds:
+            for r in self.db.execute(
+                    "SELECT id,kind,name,description,embedding FROM entities"):
+                docs.append(("entity", r["id"],
+                             f"{r['kind']}: {r['name']}. {r['description']}",
+                             r["embedding"], None))
+        if "work_item" in kinds:
+            for r in self.db.execute(
+                    "SELECT id,title,description,embedding,status FROM work_items "
+                    "WHERE status!='duplicate'"):
+                docs.append(("work_item", r["id"],
+                             f"{r['title']}. {r['description']}".strip(),
+                             r["embedding"], r["status"]))
+        return docs
+
+    def rebuild_search_index(self) -> dict:
+        """Rebuild the derived FTS5/BM25 index from stored text."""
+        docs = self._search_docs(("observation", "entity", "work_item"))
+        if self.fts5:
+            self.db.execute("DELETE FROM search_index")
+            self.db.executemany("INSERT INTO search_index(kind,ref_id,text) "
+                                "VALUES(?,?,?)",
+                                [(k, i, t) for k, i, t, _, _ in docs])
+            self.db.commit()
+        return {"indexed": len(docs), "backend": "fts5-bm25" if self.fts5
+                else "python-bm25"}
+
+    def _bm25_ranks(self, query: str, docs) -> dict:
+        """{(kind,id): (rank, score)} from BM25. FTS5 if available, else
+        pure-Python BM25 over the same docs (no extra dependencies)."""
+        terms = re.findall(r"[A-Za-z0-9_]+", query.lower())
+        if not terms:
+            return {}
+        if self.fts5:
+            self.rebuild_search_index()
+            match = " OR ".join(f'"{t}"' for t in terms)
+            kinds = sorted({d[0] for d in docs})
+            ph = ",".join("?" * len(kinds))
+            rows = self.db.execute(
+                "SELECT kind,ref_id,bm25(search_index) s FROM search_index "
+                f"WHERE search_index MATCH ? AND kind IN ({ph}) ORDER BY s",
+                (match, *kinds)).fetchall()
+            return {(r["kind"], r["ref_id"]): (i + 1, round(-r["s"], 3))
+                    for i, r in enumerate(rows)}
+        import math
+        toks = {d[1]: re.findall(r"[a-z0-9_]+", d[2].lower()) for d in docs}
+        kind_of = {d[1]: d[0] for d in docs}
+        n = len(docs)
+        avgdl = sum(len(v) for v in toks.values()) / max(1, n)
+        df = {t: sum(1 for v in toks.values() if t in v) for t in terms}
+        scores = {}
+        for did, words in toks.items():
+            sc = 0.0
+            for t in terms:
+                tf = words.count(t)
+                if not tf:
+                    continue
+                idf = math.log(1 + (n - df[t] + 0.5) / (df[t] + 0.5))
+                sc += idf * tf * 2.2 / (tf + 1.2 * (0.25 + 0.75 * len(words) / avgdl))
+            if sc > 0:
+                scores[(kind_of[did], did)] = sc
+        ranked = sorted(scores.items(), key=lambda kv: -kv[1])
+        return {k: (i + 1, round(v, 3)) for i, (k, v) in enumerate(ranked)}
+
+    def search(self, query: str, k: int = 10,
+               kinds=("observation", "entity", "work_item")) -> list[dict]:
+        """Hybrid search: embedding similarity + BM25 keyword, fused by
+        reciprocal rank fusion (RRF, k=60). Embeddings find paraphrases
+        but are nearly blind to identifiers; BM25 is exact on identifiers
+        and blind to paraphrase. Each covers the other's blind spot.
+        Read-path only; indexes are derived and rebuildable."""
+        import numpy as np
+
+        docs = self._search_docs(kinds)
+        if not docs:
+            return []
+        q = self.embedder.encode([query])[0]
+        vecs, keys = [], []
+        for kind, did, text, emb, status in docs:
+            vecs.append(blob_to_vec(emb) if emb else
+                        self.embedder.encode([text])[0])
+            keys.append((kind, did))
+        sims = np.stack(vecs) @ q
+        emb_order = sims.argsort()[::-1]
+        emb_rank = {keys[i]: (r + 1, round(float(sims[i]), 3))
+                    for r, i in enumerate(emb_order)}
+        doc_keys = {(d[0], d[1]) for d in docs}
+        bm_rank = {k: v for k, v in self._bm25_ranks(query, docs).items()
+                   if k in doc_keys}
+        text_of = {(d[0], d[1]): d[2] for d in docs}
+        status_of = {(d[0], d[1]): d[4] for d in docs}
+        fused = {}
+        for key in set(emb_rank) | set(bm_rank):
+            score = 0.0
+            if key in emb_rank:
+                score += 1.0 / (60 + emb_rank[key][0])
+            if key in bm_rank:
+                score += 1.0 / (60 + bm_rank[key][0])
+            fused[key] = score
+        out = []
+        for key, score in sorted(fused.items(), key=lambda kv: -kv[1])[:k]:
+            out.append({
+                "kind": key[0], "id": key[1], "rrf_score": round(score, 5),
+                "embedding_rank": emb_rank.get(key, (None, None))[0],
+                "embedding_similarity": emb_rank.get(key, (None, None))[1],
+                "bm25_rank": bm_rank.get(key, (None, None))[0],
+                "bm25_score": bm_rank.get(key, (None, None))[1],
+                "status": status_of.get(key), "text": text_of[key]})
+        return out
+
+    def query_text(self, text: str, k: int = 10) -> list[dict]:
+        import numpy as np
+
+        q = self.embedder.encode([text])[0]
+        rows = self.db.execute(
+            "SELECT id,text,author,status,embedding FROM observations").fetchall()
+        if not rows:
+            return []
+        mat = np.stack([blob_to_vec(r["embedding"]) for r in rows])
+        sims = mat @ q
+        order = sims.argsort()[::-1][:k]
+        return [{"id": rows[i]["id"], "similarity": round(float(sims[i]), 3),
+                 "author": rows[i]["author"], "status": rows[i]["status"],
+                 "text": rows[i]["text"]} for i in order]
+
+    def stats(self) -> dict:
+        out = {}
+        for t in ("entities", "observations", "work_items", "edges", "judge_cache"):
+            out[t] = self.db.execute(f"SELECT COUNT(*) c FROM {t}").fetchone()["c"]
+        out["work_by_status"] = {r["status"]: r["c"] for r in self.db.execute(
+            "SELECT status, COUNT(*) c FROM work_items GROUP BY status")}
+        out["edges_by_type"] = {r["type"]: r["c"] for r in self.db.execute(
+            "SELECT type, COUNT(*) c FROM edges GROUP BY type")}
+        return out
+
+    def snapshot(self) -> dict:
+        """Full graph as JSON-able dict (for the UI)."""
+        def rows(sql):
+            return [dict(r) for r in self.db.execute(sql).fetchall()]
+
+        ents = rows("SELECT id,kind,name,description,canonical_id,source FROM entities")
+        obs = rows("SELECT id,text,author,author_kind,status,canonical_id,created_at,valid_from,valid_until "
+                   "FROM observations")
+        work = rows("SELECT id,type,title,description,status,claimer,preconditions,entity_id,"
+                    "created_by FROM work_items")
+        edges = rows("SELECT src_kind,src_id,dst_kind,dst_id,type,asserted_by,"
+                     "confidence,valid_from,valid_until FROM edges")
+        return {"entities": ents, "observations": obs, "work_items": work, "edges": edges}
+
+
+# --------------------------------------------------------------------------
+# Structured ingestion: deterministic sync from a structured source of truth.
+# No judge: canonical IDs mean no dedup problem. Idempotent by construction.
+# --------------------------------------------------------------------------
+
+def sync_flags(kg: KG, flags: list[dict], today: str) -> dict:
+    """Upsert knob entities + removal work items from a flag registry.
+
+    Registry rows: {id, name, owner, rollout_state, rollout_completed (date|null),
+    created}. Rules (policy as data, applied uniformly):
+      - entity knob:<id> upserted by canonical ID
+      - rollout complete -> removal work item, blocked until completed+30d
+        (not_before precondition); ready if that date has passed
+      - rollout in progress -> removal work item blocked on rollout-complete
+        observation-condition
+      - permanent disposition in registry -> no work item created
+    Re-running with the same registry is a no-op (returns created=0).
+    """
+    created_entities = created_work = 0
+    today_d = datetime.fromisoformat(today).date()
+    for f in flags:
+        eid = f"knob:{f['id']}"
+        existed = kg.db.execute("SELECT id FROM entities WHERE id=?", (eid,)).fetchone()
+        kg.add_entity(eid, "knob", f["name"],
+                      f"Rollout flag owned by {f['owner']}. State: {f['rollout_state']}.",
+                      attrs=f, source="structured-sync:flag-registry", upsert=True)
+        if not existed:
+            created_entities += 1
+        if f["rollout_state"] == "permanent":
+            continue
+        wid = f"work:remove-{f['id']}"
+        if kg.db.execute("SELECT id FROM work_items WHERE id=?", (wid,)).fetchone():
+            continue
+        if f["rollout_state"] == "complete" and f.get("rollout_completed"):
+            done_d = datetime.fromisoformat(f["rollout_completed"]).date()
+            not_before = done_d + timedelta(days=30)
+            status = "ready" if today_d >= not_before else "blocked"
+            pre = [{"kind": "not_before", "date": not_before.isoformat(),
+                    "rule": "removable 30 days after rollout completes",
+                    "rollout_completed": f["rollout_completed"]}]
+        else:
+            status = "blocked"
+            pre = [{"kind": "observation_condition",
+                    "condition": f"rollout of knob {f['id']} complete",
+                    "rule": "removable 30 days after rollout completes"}]
+        kg.propose_work(wid, "flag-removal", f"Remove knob {f['name']} ({f['id']})",
+                        entity_id=eid, created_by="structured-sync:flag-registry",
+                        preconditions=pre, status=status)
+        created_work += 1
+    return {"entities_created": created_entities, "work_created": created_work,
+            "flags_seen": len(flags)}
+
+
+# --------------------------------------------------------------------------
+# Sweep: the offline garbage collector.
+# --------------------------------------------------------------------------
+
+def _pair_hash(kind, a_id, b_id, a_text, b_text, judge_name):
+    h = hashlib.sha256()
+    h.update(f"{kind}|{judge_name}|{a_id}|{b_id}|{a_text}|{b_text}".encode())
+    return h.hexdigest()
+
+
+class Sweep:
+    def __init__(self, kg: KG, judge, top_k=6, floor=0.35, entity_floor=0.55,
+                 today=None, run_id=None):
+        self.kg = kg
+        self.judge = judge
+        self.top_k = top_k
+        self.floor = floor
+        self.entity_floor = entity_floor
+        self.today = today or datetime.now(timezone.utc).date().isoformat()
+        self.run_id = run_id or f"sweep-{int(time.time())}"
+        self.decisions = []
+        self.judged_pairs = []  # (kind, a_id, b_id, verdict, from_cache)
+
+    def log(self, action, detail):
+        self.decisions.append({"action": action, **detail})
+        self.kg.db.execute(
+            "INSERT INTO sweep_log(run_id,ts,action,detail) VALUES(?,?,?,?)",
+            (self.run_id, now_iso(), action, json.dumps(detail)))
+        self.kg.db.commit()
+
+    def judge_pair(self, kind, a_id, b_id, a_text, b_text) -> dict:
+        ph = _pair_hash(kind, a_id, b_id, a_text, b_text, self.judge.name)
+        cached = self.kg.db.execute(
+            "SELECT verdict,confidence FROM judge_cache WHERE pair_hash=?", (ph,)).fetchone()
+        if cached:
+            v = {"verdict": cached["verdict"], "confidence": cached["confidence"],
+                 "from_cache": True, "latency_s": 0.0, "parse_failure": False}
+        else:
+            v = self.judge.classify(a_text, b_text, kind=kind)
+            v["from_cache"] = False
+            self.kg.db.execute(
+                "INSERT OR REPLACE INTO judge_cache(pair_hash,kind,a_id,b_id,verdict,"
+                "confidence,judge,raw,latency_s,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (ph, kind, a_id, b_id, v["verdict"], v["confidence"], self.judge.name,
+                 v.get("raw", ""), v.get("latency_s", 0.0), now_iso()))
+            self.kg.db.commit()
+        self.judged_pairs.append((kind, a_id, b_id, v["verdict"], v["from_cache"]))
+        return v
+
+    def shortlist_pairs(self, rows, floor):
+        """rows: list of (id, text, embedding_blob). Returns set of (a,b,sim)
+        with a<b, each row's top-k neighbors above floor."""
+        import numpy as np
+
+        if len(rows) < 2:
+            return set(), {}
+        mat = np.stack([blob_to_vec(r[2]) for r in rows])
+        sims = mat @ mat.T
+        pairs = {}
+        neighbors = {}
+        for i in range(len(rows)):
+            order = [j for j in sims[i].argsort()[::-1] if j != i][: self.top_k]
+            neighbors[rows[i][0]] = [rows[j][0] for j in order
+                                     if float(sims[i][j]) >= floor]
+            for j in order:
+                s = float(sims[i][j])
+                if s < floor:
+                    continue
+                a, b = sorted((rows[i][0], rows[j][0]))
+                pairs[(a, b)] = max(s, pairs.get((a, b), 0.0))
+        return {(a, b, s) for (a, b), s in pairs.items()}, neighbors
+
+    def run(self) -> dict:
+        t0 = time.time()
+        calls0 = getattr(self.judge, "calls", 0)
+        fails0 = getattr(self.judge, "parse_failures", 0)
+        self.judge.start()
+        try:
+            cand = self._observation_pass()
+            ent_cand = self._entity_pass()
+            work_cand = self._work_dedup_pass()
+            derived = self._derive_work()
+            blocked = self._block_contradicted_work()
+            transitions = self._evaluate_preconditions()
+            abandoned = self._abandon_superseded()
+        finally:
+            self.judge.close()
+        summary = {
+            "run_id": self.run_id, "judge": self.judge.name,
+            "observation_candidate_pairs": cand["pairs"],
+            "entity_candidate_pairs": ent_cand["pairs"],
+            "work_candidate_pairs": work_cand["pairs"],
+            "work_merged": work_cand["merged"],
+            "abandon_deferred": getattr(self, "abandon_deferred", []),
+            "shortlists": cand["neighbors"],
+            "decisions": self.decisions,
+            "judge_calls": getattr(self.judge, "calls", 0) - calls0,
+            "parse_failures": getattr(self.judge, "parse_failures", 0) - fails0,
+            "derived_work": derived, "contradiction_blocked": blocked,
+            "transitions": transitions,
+            "abandoned": abandoned,
+            "sweep_seconds": round(time.time() - t0, 2),
+        }
+        return summary
+
+    def _observation_pass(self):
+        rows = [(r["id"], r["text"], r["embedding"]) for r in self.kg.db.execute(
+            "SELECT id,text,embedding FROM observations ORDER BY id")]
+        text_of = {r[0]: r[1] for r in rows}
+        pairs, neighbors = self.shortlist_pairs(rows, self.floor)
+        for a, b, sim in sorted(pairs):
+            v = self.judge_pair("observation", a, b, text_of[a], text_of[b])
+            verdict, conf = v["verdict"], v["confidence"]
+            if verdict == "duplicate":
+                # Canonical = earlier observation (by created_at, then id).
+                ca = self.kg.db.execute(
+                    "SELECT created_at FROM observations WHERE id=?", (a,)).fetchone()[0]
+                cb = self.kg.db.execute(
+                    "SELECT created_at FROM observations WHERE id=?", (b,)).fetchone()[0]
+                canon, dup = (a, b) if (ca, a) <= (cb, b) else (b, a)
+                if self.kg.add_edge("observation", dup, "observation", canon,
+                                    "duplicates", f"sweep:{self.judge.name}", conf,
+                                    {"similarity": round(sim, 3), "run": self.run_id},
+                                    valid_from=self.today):
+                    self.kg.db.execute(
+                        "UPDATE observations SET canonical_id=?, status='duplicate' "
+                        "WHERE id=? AND canonical_id IS NULL", (canon, dup))
+                    self.kg.db.commit()
+                    self.log("duplicate_merged", {"duplicate": dup, "canonical": canon,
+                                                  "similarity": round(sim, 3),
+                                                  "confidence": conf})
+            elif verdict == "contradicts":
+                if self.kg.add_edge("observation", a, "observation", b,
+                                    "contradicts", f"sweep:{self.judge.name}", conf,
+                                    {"similarity": round(sim, 3), "run": self.run_id},
+                                    valid_from=self.today):
+                    self.log("contradiction_flagged", {"a": a, "b": b,
+                                                       "similarity": round(sim, 3),
+                                                       "confidence": conf})
+            elif verdict == "related":
+                self.kg.add_edge("observation", a, "observation", b, "related",
+                                 f"sweep:{self.judge.name}", conf,
+                                 {"similarity": round(sim, 3), "run": self.run_id},
+                                    valid_from=self.today)
+        return {"pairs": len(pairs), "neighbors": neighbors}
+
+    def _entity_pass(self):
+        rows = [(r["id"], f"{r['kind']}: {r['name']}. {r['description']}", r["embedding"])
+                for r in self.kg.db.execute(
+                    "SELECT id,kind,name,description,embedding FROM entities "
+                    "WHERE canonical_id IS NULL ORDER BY id")]
+        text_of = {r[0]: r[1] for r in rows}
+        pairs, _ = self.shortlist_pairs(rows, self.entity_floor)
+        for a, b, sim in sorted(pairs):
+            # Never merge two structured-sync entities with canonical IDs:
+            # identity there is authoritative, not fuzzy.
+            srcs = {r[0]: r[1] for r in self.kg.db.execute(
+                "SELECT id,source FROM entities WHERE id IN (?,?)", (a, b))}
+            if all(s and s.startswith("structured-sync") for s in srcs.values()):
+                continue
+            v = self.judge_pair("entity", a, b, text_of[a], text_of[b])
+            if v["verdict"] == "same_as":
+                # Canonical = the structured / earlier / lexically-first id,
+                # preferring ids that look canonical (contain ':' kind prefix
+                # from a known system) — here: prefer structured source, then
+                # earlier created_at.
+                def rank(eid):
+                    r = self.kg.db.execute(
+                        "SELECT source,created_at FROM entities WHERE id=?",
+                        (eid,)).fetchone()
+                    return (0 if (r[0] or "").startswith("structured") else 1, r[1], eid)
+
+                canon, dup = sorted((a, b), key=rank)
+                if self.kg.add_edge("entity", dup, "entity", canon, "same_as",
+                                    f"sweep:{self.judge.name}", v["confidence"],
+                                    {"similarity": round(sim, 3), "run": self.run_id},
+                                    valid_from=self.today):
+                    self.kg.db.execute(
+                        "UPDATE entities SET canonical_id=? WHERE id=? AND canonical_id IS NULL",
+                        (canon, dup))
+                    self.kg.db.commit()
+                    self.log("entity_same_as", {"duplicate": dup, "canonical": canon,
+                                                "similarity": round(sim, 3),
+                                                "confidence": v["confidence"]})
+        return {"pairs": len(pairs)}
+
+    def _work_dedup_pass(self):
+        """Work-dedup lane (cure; miner checks are prevention). Exact
+        identity-key collisions merge deterministically; remaining
+        open-work pairs are shortlisted by embedding and judged
+        duplicate / depends_on / related / unrelated."""
+        merged = []
+        ph = ",".join("?" * len(self.kg.OPEN_WORK_STATUSES))
+        def open_work():
+            return [dict(r) for r in self.kg.db.execute(
+                f"SELECT * FROM work_items WHERE status IN ({ph}) "
+                "ORDER BY created_at,id", self.kg.OPEN_WORK_STATUSES)]
+        # Exact-key collisions first.
+        by_key = {}
+        for w in open_work():
+            key = self.kg.work_identity_key(w["type"], w["entity_id"],
+                                            w["title"])
+            if key:
+                by_key.setdefault(key, []).append(w)
+        exact_pairs = set()
+        for key, group in by_key.items():
+            if len(group) < 2:
+                continue
+            group.sort(key=self.kg.work_canonical_rank)
+            canon = group[0]
+            for loser in group[1:]:
+                exact_pairs.add(tuple(sorted((canon["id"], loser["id"]))))
+                res = self.kg.merge_work_items(
+                    canon["id"], loser["id"], f"sweep:{self.judge.name}",
+                    reason=f"exact identity key {key}")
+                if res["merged"]:
+                    merged.append({"duplicate": loser["id"],
+                                   "canonical": canon["id"],
+                                   "how": "exact", "key": list(key)})
+                    self.log("work_duplicate_merged", merged[-1])
+        # Fuzzy pairs over remaining open work.
+        rows = [(w["id"], f"{w['type']}: {w['title']}. {w['description']}",
+                 w["embedding"]) for w in open_work() if w["embedding"]]
+        text_of = {r[0]: r[1] for r in rows}
+        pairs, _ = self.shortlist_pairs(rows, self.floor)
+        judged = 0
+        for a, b, sim in sorted(pairs):
+            if (a, b) in exact_pairs:
+                continue
+            wa = self.kg.db.execute("SELECT * FROM work_items WHERE id=?",
+                                    (a,)).fetchone()
+            wb = self.kg.db.execute("SELECT * FROM work_items WHERE id=?",
+                                    (b,)).fetchone()
+            if (not wa or not wb
+                    or wa["status"] not in self.kg.OPEN_WORK_STATUSES
+                    or wb["status"] not in self.kg.OPEN_WORK_STATUSES):
+                continue
+            judged += 1
+            v = self.judge_pair("work_item", a, b, text_of[a], text_of[b])
+            if v["verdict"] == "duplicate":
+                canon, loser = sorted((dict(wa), dict(wb)),
+                                      key=self.kg.work_canonical_rank)
+                res = self.kg.merge_work_items(
+                    canon["id"], loser["id"], f"sweep:{self.judge.name}",
+                    reason=v.get("reason", "judge: duplicate"),
+                    confidence=v["confidence"])
+                if res["merged"]:
+                    merged.append({"duplicate": loser["id"],
+                                   "canonical": canon["id"], "how": "fuzzy",
+                                   "similarity": round(sim, 3),
+                                   "confidence": v["confidence"]})
+                    self.log("work_duplicate_merged", merged[-1])
+            elif v["verdict"] == "depends_on":
+                # a cannot start until b is done (judge prompt order).
+                if self.kg.add_edge("work_item", a, "work_item", b,
+                                    "depends_on", f"sweep:{self.judge.name}",
+                                    v["confidence"],
+                                    {"similarity": round(sim, 3),
+                                     "run": self.run_id},
+                                    valid_from=self.today):
+                    pre = json.loads(wa["preconditions"] or "[]")
+                    if not any(p.get("kind") == "depends_on"
+                               and p.get("work_item") == b for p in pre):
+                        pre.append({"kind": "depends_on", "work_item": b,
+                                    "rule": "judge: blocking relationship"})
+                        self.kg.db.execute(
+                            "UPDATE work_items SET preconditions=?, "
+                            "status='blocked' WHERE id=? AND status!='claimed'",
+                            (json.dumps(pre), a))
+                        self.kg.db.commit()
+                    self.log("work_depends_on", {"work_item": a,
+                                                 "depends_on": b,
+                                                 "confidence": v["confidence"]})
+            elif v["verdict"] == "related":
+                self.kg.add_edge("work_item", a, "work_item", b, "related",
+                                 f"sweep:{self.judge.name}", v["confidence"],
+                                 {"similarity": round(sim, 3),
+                                  "run": self.run_id},
+                                 valid_from=self.today)
+        return {"pairs": len(exact_pairs) + judged, "merged": merged}
+
+    def _derive_work(self):
+        """Rules that derive work items from entities + canonical observations.
+        PoC rules:
+          R1 deprecated-field: canonical observation about a field entity
+             saying deprecated + removable-after-condition -> propose
+             field-removal work, born blocked on that condition.
+        (Knob removal work comes from structured sync, not derivation.)"""
+        derived = []
+        obs = self.kg.db.execute(
+            "SELECT o.id,o.text FROM observations o WHERE o.status='active'").fetchall()
+        for o in obs:
+            text = o["text"].lower()
+            if "deprecat" not in text:
+                continue
+            ents = self.kg.db.execute(
+                "SELECT e.id,e.kind,e.name FROM edges ed JOIN entities e "
+                "ON e.id=ed.dst_id WHERE ed.src_kind='observation' AND ed.src_id=? "
+                "AND ed.type='about' AND e.kind='field'", (o["id"],)).fetchall()
+            for e in ents:
+                wid = f"work:remove-{e['id'].split(':',1)[-1]}"
+                if self.kg.db.execute("SELECT id FROM work_items WHERE id=?",
+                                       (wid,)).fetchone():
+                    continue
+                exact = self.kg.find_exact_work_duplicate(
+                    "field-removal", e["id"],
+                    f"Remove deprecated field {e['name']}")
+                if exact:
+                    self.kg._attach_justifications(
+                        exact["id"], (o["id"],), "sweep:rule-R1")
+                    continue
+                # Extract the blocking condition heuristically for the PoC:
+                # look for a service entity also linked from this observation.
+                svc = self.kg.db.execute(
+                    "SELECT e.id,e.name FROM edges ed JOIN entities e ON e.id=ed.dst_id "
+                    "WHERE ed.src_kind='observation' AND ed.src_id=? AND ed.type='about' "
+                    "AND e.kind='service'", (o["id"],)).fetchone()
+                pre = []
+                status = "proposed"
+                if svc:
+                    pre = [{"kind": "observation_condition",
+                            "condition": f"{svc['name']} migrated off {e['name']}",
+                            "entity_id": svc["id"],
+                            "satisfied_by_keywords": ["migrated", "zero readers",
+                                                      "no longer reads"]}]
+                    status = "blocked"
+                self.kg.propose_work(
+                    wid, "field-removal", f"Remove deprecated field {e['name']}",
+                    entity_id=e["id"], created_by="sweep:rule-R1",
+                    preconditions=pre, status=status, justified_by=(o["id"],))
+                derived.append({"work_item": wid, "status": status,
+                                "justified_by": o["id"]})
+                self.log("work_derived", derived[-1])
+        return derived
+
+    def _block_contradicted_work(self):
+        """Work justified by an observation under a live (unresolved)
+        contradiction blocks until resolution: no agent claims work whose
+        justification is actively disputed. Adds a contradiction
+        precondition (idempotent) and forces status blocked."""
+        blocked = []
+        for w in self.kg.db.execute(
+                "SELECT * FROM work_items WHERE status IN "
+                "('proposed','ready','blocked')").fetchall():
+            justifying = [r[0] for r in self.kg.db.execute(
+                "SELECT src_id FROM edges WHERE type='justifies' "
+                "AND dst_kind='work_item' AND dst_id=?", (w["id"],))]
+            # Removal work on an entity whose removal is actively
+            # disputed blocks too, even if structured sync created it
+            # with no justifying observation (JK-2001 lesson).
+            if w["entity_id"] and (w["type"] or "").endswith("removal"):
+                for r in self.kg.db.execute(
+                        "SELECT src_id FROM edges WHERE type='about' "
+                        "AND dst_kind='entity' AND dst_id=?",
+                        (self.kg.canonical_entity_id(w["entity_id"]),)):
+                    if r[0] not in justifying:
+                        justifying.append(r[0])
+            pre = json.loads(w["preconditions"] or "[]")
+            changed = False
+            for obs in justifying:
+                for e in self.kg.db.execute(
+                        "SELECT src_id,dst_id FROM edges WHERE type='contradicts' "
+                        "AND valid_until IS NULL AND (src_id=? OR dst_id=?)",
+                        (obs, obs)):
+                    other = e["dst_id"] if e["src_id"] == obs else e["src_id"]
+                    ost = self.kg.db.execute(
+                        "SELECT status FROM observations WHERE id=?",
+                        (other,)).fetchone()
+                    if not ost or ost[0] != "active":
+                        continue
+                    if any(x.get("kind") == "contradiction"
+                           and x.get("observation") == obs
+                           and x.get("with") == other for x in pre):
+                        continue
+                    pre.append({"kind": "contradiction", "observation": obs,
+                                "with": other,
+                                "rule": "blocked until contradiction resolved"})
+                    changed = True
+                    blocked.append({"work_item": w["id"], "observation": obs,
+                                    "contradicted_by": other})
+                    self.log("work_blocked_contradiction", blocked[-1])
+            if changed:
+                self.kg.db.execute(
+                    "UPDATE work_items SET preconditions=?, status='blocked', "
+                    "updated_at=? WHERE id=?",
+                    (json.dumps(pre), now_iso(), w["id"]))
+                self.kg.db.commit()
+        return blocked
+
+    def _evaluate_preconditions(self):
+        """Flip blocked -> ready when preconditions are satisfied:
+        not_before date reached, depends_on work done, or an active
+        observation satisfies an observation_condition (keyword match on
+        observations about the condition entity, PoC-grade)."""
+        transitions = []
+        today_d = datetime.fromisoformat(self.today).date()
+        for w in self.kg.db.execute(
+                "SELECT * FROM work_items WHERE status IN ('blocked','proposed')").fetchall():
+            pre = json.loads(w["preconditions"] or "[]")
+            if not pre:
+                if w["status"] == "proposed":
+                    self.kg.set_work_status(w["id"], "ready")
+                    transitions.append({"work_item": w["id"], "to": "ready",
+                                        "why": "no preconditions"})
+                continue
+            satisfied, whys = True, []
+            for p in pre:
+                if p["kind"] == "contradiction":
+                    live = self.kg.db.execute(
+                        "SELECT id FROM edges WHERE type='contradicts' "
+                        "AND valid_until IS NULL AND ((src_id=? AND dst_id=?) "
+                        "OR (src_id=? AND dst_id=?))",
+                        (p["observation"], p["with"], p["with"],
+                         p["observation"])).fetchone()
+                    if live:
+                        satisfied = False
+                    else:
+                        whys.append("contradiction resolved")
+                elif p["kind"] == "not_before":
+                    if today_d >= datetime.fromisoformat(p["date"]).date():
+                        whys.append(f"not_before {p['date']} reached")
+                    else:
+                        satisfied = False
+                elif p["kind"] == "depends_on":
+                    dep = self.kg.db.execute(
+                        "SELECT status FROM work_items WHERE id=?",
+                        (p["work_item"],)).fetchone()
+                    if dep and dep["status"] == "done":
+                        whys.append(f"dependency {p['work_item']} done")
+                    else:
+                        satisfied = False
+                elif p["kind"] == "observation_condition":
+                    kws = p.get("satisfied_by_keywords", [])
+                    hit = None
+                    for o in self.kg.db.execute(
+                            "SELECT id,text FROM observations WHERE status='active'"):
+                        t = o["text"].lower()
+                        if kws and any(k in t for k in kws):
+                            # must be about the condition entity or the work entity
+                            about = {r[0] for r in self.kg.db.execute(
+                                "SELECT dst_id FROM edges WHERE src_kind='observation' "
+                                "AND src_id=? AND type='about'", (o["id"],))}
+                            if p.get("entity_id") in about or w["entity_id"] in about:
+                                hit = o["id"]
+                                break
+                    if hit:
+                        whys.append(f"condition satisfied by {hit}")
+                        self.kg.add_edge("observation", hit, "work_item", w["id"],
+                                         "unblocks", "sweep:preconditions")
+                    else:
+                        satisfied = False
+            if satisfied and w["status"] != "ready":
+                self.kg.set_work_status(w["id"], "ready")
+                transitions.append({"work_item": w["id"], "to": "ready",
+                                    "why": "; ".join(whys)})
+                self.log("work_ready", transitions[-1])
+        return transitions
+
+    def _abandon_superseded(self):
+        """Abandon removal work when a permanent determination observation
+        about the same entity supersedes the removal intent.
+
+        Policy fix (JK-2001, 2026-12-24): abandon-on-permanent must NOT
+        fire while a live contradicts edge involves the permanence
+        observation or any active observation about the target entity.
+        A disputed permanence claim is not a determination; the work
+        stays blocked-on-contradiction until resolution, after which
+        this rule may fire on the next sweep."""
+        abandoned = []
+        self.abandon_deferred = []
+        for w in self.kg.db.execute(
+                "SELECT * FROM work_items WHERE status IN "
+                "('proposed','ready','blocked') AND type LIKE '%removal'").fetchall():
+            if not w["entity_id"]:
+                continue
+            for o in self.kg.db.execute(
+                    "SELECT o.id,o.text FROM observations o JOIN edges e "
+                    "ON e.src_kind='observation' AND e.src_id=o.id AND e.type='about' "
+                    "AND e.dst_id=? WHERE o.status='active'", (w["entity_id"],)):
+                t = o["text"].lower()
+                if "permanent" in t and ("do not remove" in t or "keep" in t
+                                         or "kill switch" in t):
+                    live = self.kg.db.execute(
+                        "SELECT e.src_id,e.dst_id FROM edges e WHERE "
+                        "e.type='contradicts' AND e.valid_until IS NULL AND "
+                        "(e.src_id=? OR e.dst_id=? OR e.src_id IN "
+                        "(SELECT src_id FROM edges WHERE type='about' "
+                        "AND dst_id=?) OR e.dst_id IN "
+                        "(SELECT src_id FROM edges WHERE type='about' "
+                        "AND dst_id=?))",
+                        (o["id"], o["id"], w["entity_id"],
+                         w["entity_id"])).fetchall()
+                    # Only count contradictions between active observations.
+                    live = [e for e in live if all(
+                        (self.kg.db.execute(
+                            "SELECT status FROM observations WHERE id=?",
+                            (x,)).fetchone() or [None])[0] == "active"
+                        for x in (e["src_id"], e["dst_id"]))]
+                    if live:
+                        deferral = {"work_item": w["id"],
+                                    "permanence_observation": o["id"],
+                                    "live_contradictions":
+                                        [[e["src_id"], e["dst_id"]]
+                                         for e in live]}
+                        self.abandon_deferred.append(deferral)
+                        pre = json.loads(w["preconditions"] or "[]")
+                        if not any(p.get("kind") == "contradiction"
+                                   for p in pre):
+                            self.log("work_abandon_deferred_contradiction",
+                                     deferral)
+                        break
+                    self.kg.set_work_status(w["id"], "abandoned",
+                                            resolution_obs_id=o["id"])
+                    self.kg.add_edge("observation", o["id"], "work_item", w["id"],
+                                     "resolved_by", "sweep:permanent-determination")
+                    abandoned.append({"work_item": w["id"], "because": o["id"]})
+                    self.log("work_abandoned", abandoned[-1])
+                    break
+        return abandoned
+
+
+# --------------------------------------------------------------------------
+# CLI
+# --------------------------------------------------------------------------
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="Knowledge graph PoC")
+    ap.add_argument("--db", default=os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                                 "kg.db"))
+    ap.add_argument("--model", default=DEFAULT_MODEL,
+                    help="embedding model HF id, or 'hash' for the non-semantic test embedder")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p = sub.add_parser("add-entity")
+    p.add_argument("id"); p.add_argument("kind"); p.add_argument("name")
+    p.add_argument("--description", default="")
+
+    p = sub.add_parser("observe")
+    p.add_argument("id"); p.add_argument("text")
+    p.add_argument("--author", default="agent"); p.add_argument("--about", default="")
+
+    p = sub.add_parser("query-entity"); p.add_argument("id")
+    p.add_argument("--as-of", default=None,
+                   help="ISO date: show observations believed live then")
+    p = sub.add_parser("search"); p.add_argument("text")
+    p.add_argument("-k", type=int, default=10)
+    p = sub.add_parser("resolve-contradiction")
+    p.add_argument("--winner", required=True); p.add_argument("--loser", required=True)
+    p.add_argument("--by", default="human"); p.add_argument("--at", default=None)
+    p = sub.add_parser("query-text"); p.add_argument("text"); p.add_argument("-k", type=int, default=10)
+
+    p = sub.add_parser("propose-work")
+    p.add_argument("id"); p.add_argument("type"); p.add_argument("title")
+    p.add_argument("--entity", default=None)
+    p.add_argument("--description", default="")
+
+    p = sub.add_parser("claim"); p.add_argument("id"); p.add_argument("--by", default="agent")
+    p = sub.add_parser("complete"); p.add_argument("id")
+    p.add_argument("--resolution-obs", default=None)
+    p = sub.add_parser("abandon"); p.add_argument("id")
+    p.add_argument("--because-obs", default=None)
+
+    p = sub.add_parser("sync-flags")
+    p.add_argument("--registry", default=os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "flags.json"))
+    p.add_argument("--today", default=datetime.now(timezone.utc).date().isoformat())
+
+    p = sub.add_parser("sweep")
+    p.add_argument("--judge", default="local", choices=["local", "stub"])
+    p.add_argument("--top-k", type=int, default=6)
+    p.add_argument("--floor", type=float, default=0.35)
+    p.add_argument("--today", default=datetime.now(timezone.utc).date().isoformat())
+
+    sub.add_parser("stats")
+    p = sub.add_parser("export-ui")
+    p.add_argument("--before", required=True); p.add_argument("--after", required=True)
+    p.add_argument("--out", default=os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "graph.html"))
+
+    a = ap.parse_args(argv)
+    kg = KG(a.db, get_embedder(a.model))
+
+    if a.cmd == "add-entity":
+        print(kg.add_entity(a.id, a.kind, a.name, a.description))
+    elif a.cmd == "observe":
+        about = [s for s in a.about.split(",") if s]
+        print(json.dumps(kg.observe(a.id, a.text, a.author, about=about), indent=2))
+    elif a.cmd == "query-entity":
+        print(json.dumps(kg.query_entity(a.id, as_of=a.as_of), indent=2))
+    elif a.cmd == "search":
+        print(json.dumps(kg.search(a.text, a.k), indent=2))
+    elif a.cmd == "resolve-contradiction":
+        print(json.dumps(kg.resolve_contradiction(a.winner, a.loser,
+                                                  resolved_by=a.by, at=a.at),
+                         indent=2))
+    elif a.cmd == "query-text":
+        print(json.dumps(kg.query_text(a.text, a.k), indent=2))
+    elif a.cmd == "propose-work":
+        print(kg.propose_work(a.id, a.type, a.title, entity_id=a.entity,
+                              created_by="cli", status="proposed",
+                              description=a.description))
+    elif a.cmd == "claim":
+        kg.set_work_status(a.id, "claimed", claimer=a.by); print(f"claimed {a.id} by {a.by}")
+    elif a.cmd == "complete":
+        kg.set_work_status(a.id, "done", resolution_obs_id=a.resolution_obs)
+        print(f"done {a.id}")
+    elif a.cmd == "abandon":
+        kg.set_work_status(a.id, "abandoned", resolution_obs_id=a.because_obs)
+        print(f"abandoned {a.id}")
+    elif a.cmd == "sync-flags":
+        flags = json.load(open(a.registry))
+        print(json.dumps(sync_flags(kg, flags, a.today), indent=2))
+    elif a.cmd == "sweep":
+        summary = Sweep(kg, get_judge(a.judge), top_k=a.top_k, floor=a.floor,
+                        today=a.today).run()
+        print(json.dumps(summary, indent=2, default=str))
+    elif a.cmd == "stats":
+        print(json.dumps(kg.stats(), indent=2))
+    elif a.cmd == "export-ui":
+        from ui import render_graph_html
+
+        before = json.load(open(a.before)); after = json.load(open(a.after))
+        open(a.out, "w").write(render_graph_html(before, after))
+        print(f"wrote {a.out}")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except ValueError as e:
+        sys.exit(f"error: {e}")
