@@ -284,7 +284,7 @@ GROUND_TRUTH = {
         ["obs:endpoint-1", "obs:endpoint-3"],
         ["obs:endpoint-2", "obs:endpoint-3"],
     ],
-    "entity_same_as_pairs": [
+    "entity_duplicate_pairs": [
         ["field:UserProfile.legacy_user_id", "schema-field:legacyUserId"],
         ["service:billing", "service:billing-service"],
     ],

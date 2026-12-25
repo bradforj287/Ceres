@@ -29,8 +29,9 @@ derived, disposable units of actionable work with a lifecycle
 (proposed → ready → claimed → done / blocked / abandoned) and structured
 preconditions (`not_before`, `depends_on`, `observation_condition`).
 **Edges** are typed assertions with provenance and confidence
-(`about`, `justifies`, `duplicates`, `contradicts`, `same_as`,
-`depends_on`, `unblocks`, `resolved_by`, …) — a wrong merge is a
+(6 core types code branches on — `about`, `justifies`, `duplicates`,
+`contradicts`, `depends_on`, `affects` — plus free-form descriptive
+types agents invent, e.g. `owned_by`, `part_of`) — a wrong merge is a
 deletable edge, never destroyed data.
 
 ## Run the demo
@@ -99,7 +100,7 @@ that proves plumbing, not judge quality).
   migration).
 - **Entity duplicates:** `schema-field:legacyUserId` vs
   `field:UserProfile.legacy_user_id`, and `service:billing` vs
-  `service:billing-service`, for the sweep to catch via `same_as`.
+  `service:billing-service`, for the sweep to catch via `duplicates`.
 
 ## Results
 
@@ -114,7 +115,7 @@ MiniLM-L6-v2, judge a local model. Full machine-readable output in
 |---|---|---|---|---|---|
 | duplicate | 8 | 2 | 0 | 0.80 | 1.00 |
 | contradicts | 9 | 3 | 0 | 0.75 | 1.00 |
-| entity same_as | 2 | 0 | 0 | 1.00 | 1.00 |
+| entity duplicate | 2 | 0 | 0 | 1.00 | 1.00 |
 
 Candidate-generation recall for duplicates: 8/8 — every true duplicate
 pair reached the judge. On labeled pairs the judge never confused the
@@ -128,7 +129,7 @@ precision, not recall, is what a production version must watch.
 **Lifecycle walkthrough** (all confirmed in the run): flag sync is
 idempotent (second sync creates 0 entities / 0 work); sweep 1 merged
 the duplicate observations, flagged the contradictions, linked both
-entity duplicates via `same_as`, derived removal work for the two
+entity duplicates via `duplicates`, derived removal work for the two
 deprecated fields as *blocked*, and abandoned the permanent knob's
 removal work; sweep 2 (later date, billing migration done) moved the
 wait-30-days, migration-blocked, and legacy-field work to *ready*
@@ -174,7 +175,7 @@ chosen model; 8192-token window covers the 500-word cap).
 - **Canonical duplicate = earliest observation.** Deterministic, boring,
   explainable.
 - **Structured entities are never fuzzy-merged.** Identity from a
-  structured source is authoritative; `same_as` only applies where at
+  structured source is authoritative; `duplicates` only applies where at
   least one side is agent-discovered.
 - **Work derivation is one explicit rule** (deprecated field → removal
   work blocked on the consuming service's migration), not a general

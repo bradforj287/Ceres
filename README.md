@@ -30,7 +30,7 @@ Two lanes feed one graph:
   structured work, fuzzy dedup for mined work.
 
 Core ideas, each measured rather than asserted (see
-[`docs/DESIGN.md`](docs/DESIGN.md)):
+[`docs/DESIGN.md`](docs/DESIGN.md) · [Database reference](docs/DATABASE.md) · [Test coverage](docs/TEST-COVERAGE.md)):
 
 - **Embeddings are a candidate generator, not a dedup decider.**
   Similarity measures aboutness, not intent: "remove X" and "keep X"

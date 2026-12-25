@@ -258,7 +258,7 @@ Periodically — nightly, say — the sweep mines the observation ore:
    classifying duplicate / contradicts / related / unrelated.
 3. Write typed edges with confidence and provenance. Mark duplicates
    (canonical view; data never deleted), flag contradictions for
-   resolution, detect entity duplicates (`same_as`).
+   resolution, detect entity duplicates (`duplicates`).
 4. Derive/propose work items from entities + canonical observations
    where rules apply.
 5. Evaluate work-item preconditions; flip blocked → ready when satisfied.
@@ -328,7 +328,7 @@ don't get duplicated, they get *referred to*.
 `field:UserProfile.legacy_user_id`, another creates
 `schema-field:legacyUserId` — same thing, two nodes. Same fix as
 observations: embed name+description, shortlist suspiciously similar
-entities, judge, write a `same_as` edge designating one canonical.
+entities, judge, write a `duplicates` edge designating one canonical.
 Observations and work items pointing at the loser are redirected in
 views, not rewritten — provenance preserved. Well-known entities with
 stable IDs (knobs) mostly avoid this because agents look them up by ID;
@@ -401,12 +401,37 @@ is a blob-catcher, not a target. Same for work-item titles.
 
 ### Edges
 
-Typed, directed, and carrying provenance: `about` (observation → entity),
-`justifies` (observation → work item), `blocks` / `unblocks`,
-`depends_on` (work → work), `duplicates` / `supersedes` / `contradicts`
-/ `related` (observation → observation), `same_as` (entity → entity),
-`resolved_by`. Every edge records who asserted it (agent, structured
-sync, sweep judge, rule, human), when, and with what confidence.
+Typed, directed, and carrying provenance. **Edge policy (2026-12-25):
+a minimal core + free-form descriptive overflow.** The intuition: either
+keep the typed vocabulary tiny, or make it all free-form. We do both,
+split by whether code branches on the type:
+
+- **6 core types** — fixed vocabulary, deterministic behavior hangs off
+  these: `about` (observation/work → entity), `justifies`
+  (observation → work), `duplicates` (alias → canonical; same kind on
+  both ends — observation, entity, or work), `contradicts`
+  (observation → observation), `depends_on` (work → work), and
+  `affects` (observation → work; the state-change edge, evidence carries
+  `effect: abandoned|unblocked|completed` plus the reason, so
+  why-abandoned vs what-unblocked stays queryable). Core endpoint kinds
+  are validated at write, so a descriptive assertion cannot spoof a
+  behavioral edge.
+- **Descriptive types** — free-form names agents invent as needed
+  (`owned_by`, `part_of`, `introduced_in`, `related`, …), stored with
+  the same provenance and validity window, searchable and visible in
+  the UI, but **no code path branches on a descriptive type string**.
+  This avoids synonym sprawl in the behavioral vocabulary (the duplicate
+  problem one level up) without forcing a schema change for every
+  relationship an agent notices. A descriptive type that proves
+  load-bearing is **promoted to core deliberately**: add it to
+  `CORE_EDGES`, branch on it, test it.
+
+Every edge records who asserted it (agent, structured sync, sweep
+judge, rule, human), when, and with what confidence. Contradiction
+resolution needs no separate `supersedes` edge: the closed
+`contradicts` edge carries the resolution record (winner, loser,
+resolved_by, resolved_at) in its evidence, alongside the loser's closed
+validity window — fully reconstructable, one less type.
 
 Judge verdicts land as edges — which means **a wrong merge is just a
 wrong edge you can delete, not destroyed data.** That safety property is
@@ -429,7 +454,7 @@ cluster; they cannot rank it), the judge classifies O1↔O2 duplicate,
 O1↔O3 contradicts, and the sweep writes those edges, marks O2
 duplicate-of O1, and flags the contradiction rather than silently
 picking a winner. It also catches that O2's author invented a second
-entity for the field (`schema-field:legacyUserId`) and writes `same_as`
+entity for the field (`schema-field:legacyUserId`) and writes `duplicates`
 to the canonical entity.
 
 Then work derivation: entity + canonical observation (deprecated,
@@ -449,7 +474,7 @@ every automated decision reversible.
 The structured sync creates knob entity JK-1002 and, rollout being
 complete, a removal work item. An agent determines it is a permanent kill
 switch, confirmed with the owning team, and writes that observation.
-The sweep abandons the removal work item with a `resolved_by` edge to
+The sweep abandons the removal work item with an `affects` edge (`effect: abandoned`) to
 the determination observation. The work item closes; the *knowledge*
 persists on the entity, so the next agent to look at JK-1002 sees the
 permanent determination with provenance instead of rediscovering it.
@@ -514,7 +539,7 @@ documented in item 3:
    valid-from / valid-until timestamps; contradictions invalidate the
    old assertion rather than deleting it, so "what did we believe in
    March?" is answerable. Complements immutable observations and
-   supersedes edges. Implementation: two timestamp columns on edges,
+   closed `contradicts` edges carrying the resolution record. Implementation: two timestamp columns on edges,
    set by the sweep when a contradiction resolves. Worked example:
    "checkout_v2 is dead code, remove it" (Dec 12) vs "checkout_v2 is
    a permanent kill switch, do not remove" (Dec 18) — same entity,
@@ -644,7 +669,7 @@ in how much identity they arrive with.
   maybe a vague type ("cleanup" for a flag removal), maybe an alias
   entity link, maybe none.
 - **Exact check (prevention, at proposal time):** normalize the soft
-  identity — resolve the entity link through `same_as` aliases to
+  identity — resolve the entity link through `duplicates` aliases to
   canonical, normalize the type (including removal-of-knob/field
   called "cleanup") — and check for existing open work with the same
   key. Collision is the same job deterministically, no judge: the

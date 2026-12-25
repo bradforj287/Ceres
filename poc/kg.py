@@ -128,7 +128,7 @@ def blob_to_vec(b: bytes):
 # --------------------------------------------------------------------------
 # Judge (pluggable). Interface: classify(text_a, text_b, kind) -> dict with
 # verdict in {duplicate, contradicts, related, unrelated} for observations,
-# {same_as, related, unrelated} for entities; plus confidence, raw, latency.
+# {duplicate, related, unrelated} for entities; plus confidence, raw, latency.
 # --------------------------------------------------------------------------
 
 JUDGE_PROMPT = """You are the dedup judge for a knowledge graph. Two {kind} records follow.
@@ -145,13 +145,13 @@ Reply with ONLY a JSON object, no other text:
 {{"verdict": "duplicate|contradicts|related|unrelated", "confidence": 0.0-1.0, "reason": "one short sentence"}}"""
 
 ENTITY_PROMPT = """You are the entity-resolution judge for a knowledge graph. Two entity records follow.
-Classify: "same_as" if they denote the very same real-world thing (same field/service/flag, possibly named differently), "related" if distinct but connected things, "unrelated" otherwise.
+Classify: "duplicate" if they denote the very same real-world thing (same field/service/flag, possibly named differently), "related" if distinct but connected things, "unrelated" otherwise.
 
 Entity A: {a}
 Entity B: {b}
 
 Reply with ONLY a JSON object, no other text:
-{{"verdict": "same_as|related|unrelated", "confidence": 0.0-1.0, "reason": "one short sentence"}}"""
+{{"verdict": "duplicate|related|unrelated", "confidence": 0.0-1.0, "reason": "one short sentence"}}"""
 
 WORK_PROMPT = """You are the work-item dedup judge for a knowledge graph. Record A is a proposed work item; Record B is an existing open work item.
 Classify:
@@ -246,7 +246,7 @@ class LocalModelJudge:
     def classify(self, a: str, b: str, kind: str = "observation") -> dict:
         if kind == "entity":
             prompt = ENTITY_PROMPT.format(a=a, b=b)
-            allowed = {"same_as", "related", "unrelated"}
+            allowed = {"duplicate", "same_as", "related", "unrelated"}  # same_as: legacy cached verdicts
         elif kind == "work_item":
             prompt = WORK_PROMPT.format(a=a, b=b)
             allowed = {"duplicate", "depends_on", "related", "unrelated"}
@@ -292,7 +292,7 @@ class StubJudge:
         neg = {"keep", "retain", "never", "not", "permanent", "still"}
         flip = bool((ta ^ tb) & neg) and jac > 0.25
         if kind == "entity":
-            verdict = "same_as" if jac > 0.45 else ("related" if jac > 0.15 else "unrelated")
+            verdict = "duplicate" if jac > 0.45 else ("related" if jac > 0.15 else "unrelated")
         elif kind == "work_item":
             verdict = "duplicate" if jac > 0.45 else ("related" if jac > 0.15 else "unrelated")
         elif flip:
@@ -356,6 +356,40 @@ def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+# --------------------------------------------------------------------------
+# Edge vocabulary: 6 CORE types code branches on + free-form DESCRIPTIVE
+# types agents may invent (owned_by, part_of, introduced_in, ...).
+# Descriptive edges are stored with provenance/validity, searchable and
+# visible in the UI, but NO code path branches on a descriptive type
+# string. A descriptive type that proves load-bearing is promoted to
+# core deliberately (add it here + branch on it + test it).
+# Core endpoint kinds are validated so descriptive writes cannot spoof
+# a core type with wrong endpoint kinds.
+CORE_EDGES = {
+    "about": {("observation", "entity"), ("work_item", "entity")},
+    "justifies": {("observation", "work_item")},
+    "duplicates": {("observation", "observation"),
+                   ("entity", "entity"), ("work_item", "work_item")},
+    "contradicts": {("observation", "observation")},
+    "depends_on": {("work_item", "work_item")},
+    # State-change edge: observation changed a work item's state.
+    # Evidence carries {"effect": "abandoned"|"unblocked", "reason": ...}
+    # so why-abandoned vs what-unblocked stays queryable.
+    "affects": {("observation", "work_item")},
+}
+
+
+def normalize_edge_type(type_):
+    """Lowercase, separators -> underscore. 'Contradicts' / 'depends-on'
+    normalize onto the core names (and are then endpoint-validated);
+    anything else is a descriptive type, kept as asserted."""
+    t = re.sub(r"[\s\-]+", "_", (type_ or "").strip().lower())
+    t = re.sub(r"[^a-z0-9_]", "", t).strip("_")
+    if not t:
+        raise ValueError("edge type must be non-empty")
+    return t
+
+
 class KG:
     def __init__(self, db_path: str, embedder: Embedder):
         self.db = sqlite3.connect(db_path)
@@ -384,7 +418,64 @@ class KG:
                         "WHERE valid_from IS NULL")
         self.db.execute("UPDATE edges SET valid_from=created_at "
                         "WHERE valid_from IS NULL")
+        self._migrate_edge_types()
         self.db.commit()
+
+    def _migrate_edge_types(self):
+        """2026-12-25 edge-vocabulary reduction (9 types -> 6 core +
+        free-form descriptive). Legacy DBs convert in place:
+        same_as -> duplicates (entity alias), resolved_by/unblocks ->
+        affects with evidence effect abandoned/unblocked, supersedes
+        folds into the closed contradicts edge's evidence as the
+        resolution record (created closed if none exists)."""
+        def evidence_of(row):
+            try:
+                return json.loads(row["evidence"] or "{}")
+            except (ValueError, TypeError):
+                return {}
+        # same_as -> duplicates (drop if a duplicates edge already exists)
+        self.db.execute("UPDATE OR IGNORE edges SET type='duplicates' "
+                        "WHERE type='same_as'")
+        self.db.execute("DELETE FROM edges WHERE type='same_as'")
+        # resolved_by / unblocks -> affects + effect in evidence
+        for legacy, effect in (("resolved_by", "abandoned"),
+                               ("unblocks", "unblocked")):
+            for r in self.db.execute(
+                    "SELECT id,evidence FROM edges WHERE type=?",
+                    (legacy,)).fetchall():
+                ev = evidence_of(r)
+                ev.setdefault("effect", effect)
+                ev.setdefault("legacy_type", legacy)
+                self.db.execute(
+                    "UPDATE OR IGNORE edges SET type='affects',evidence=? "
+                    "WHERE id=?", (json.dumps(ev), r["id"]))
+            self.db.execute("DELETE FROM edges WHERE type=?", (legacy,))
+        # supersedes -> resolution record on the contradicts edge
+        for r in self.db.execute(
+                "SELECT * FROM edges WHERE type='supersedes'").fetchall():
+            resolution = {"winner": r["src_id"], "loser": r["dst_id"],
+                          "resolved_by": r["asserted_by"],
+                          "resolved_at": r["valid_from"] or r["created_at"]}
+            contra = self.db.execute(
+                "SELECT id,evidence FROM edges WHERE type='contradicts' "
+                "AND ((src_id=? AND dst_id=?) OR (src_id=? AND dst_id=?))",
+                (r["src_id"], r["dst_id"], r["dst_id"], r["src_id"])).fetchone()
+            if contra:
+                ev = evidence_of(contra)
+                ev.setdefault("resolution", resolution)
+                self.db.execute("UPDATE edges SET evidence=? WHERE id=?",
+                                (json.dumps(ev), contra["id"]))
+            else:
+                self.db.execute(
+                    "INSERT OR IGNORE INTO edges(src_kind,src_id,dst_kind,"
+                    "dst_id,type,asserted_by,confidence,evidence,created_at,"
+                    "valid_from,valid_until) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                    (r["src_kind"], r["src_id"], r["dst_kind"], r["dst_id"],
+                     "contradicts", r["asserted_by"], r["confidence"],
+                     json.dumps({"resolution": resolution}),
+                     r["created_at"], r["created_at"],
+                     resolution["resolved_at"]))
+        self.db.execute("DELETE FROM edges WHERE type='supersedes'")
 
     def _init_fts(self) -> bool:
         """Derived BM25 index (SQLite FTS5). Rebuildable from stored text;
@@ -406,6 +497,13 @@ class KG:
     def add_edge(self, src_kind, src_id, dst_kind, dst_id, type_,
                  asserted_by, confidence=1.0, evidence=None,
                  valid_from=None) -> bool:
+        type_ = normalize_edge_type(type_)
+        if type_ in CORE_EDGES and \
+                (src_kind, dst_kind) not in CORE_EDGES[type_]:
+            raise ValueError(
+                f"core edge '{type_}' requires endpoints "
+                f"{sorted(CORE_EDGES[type_])}, got {(src_kind, dst_kind)}; "
+                "use a descriptive type name for other relationships")
         cur = self.db.execute(
             "INSERT OR IGNORE INTO edges(src_kind,src_id,dst_kind,dst_id,type,"
             "asserted_by,confidence,evidence,created_at,valid_from) "
@@ -414,6 +512,24 @@ class KG:
              json.dumps(evidence or {}), now_iso(), valid_from or now_iso()))
         self.db.commit()
         return cur.rowcount > 0
+
+    def assert_edge(self, src_kind, src_id, dst_kind, dst_id, type_,
+                    asserted_by, confidence=1.0, evidence=None) -> bool:
+        """Public write path for agent-asserted edges, core or
+        descriptive (e.g. owned_by, part_of). Descriptive types are
+        accepted as asserted; core types are endpoint-validated."""
+        return self.add_edge(src_kind, src_id, dst_kind, dst_id, type_,
+                             asserted_by, confidence, evidence)
+
+    def list_edges(self, type_=None, src_id=None, dst_id=None) -> list:
+        sql, args = "SELECT * FROM edges WHERE 1=1", []
+        if type_ is not None:
+            sql += " AND type=?"; args.append(normalize_edge_type(type_))
+        if src_id is not None:
+            sql += " AND src_id=?"; args.append(src_id)
+        if dst_id is not None:
+            sql += " AND dst_id=?"; args.append(dst_id)
+        return [dict(r) for r in self.db.execute(sql + " ORDER BY id", args)]
 
     # -- entities ----------------------------------------------------------
     def add_entity(self, id, kind, name, description="", attrs=None,
@@ -535,7 +651,7 @@ class KG:
     OPEN_WORK_STATUSES = ("proposed", "ready", "blocked", "claimed")
 
     def canonical_entity_id(self, entity_id):
-        """Resolve an entity id through same_as aliases to canonical."""
+        """Resolve an entity id through duplicates aliases to canonical."""
         seen = set()
         cur = entity_id
         while cur and cur not in seen:
@@ -697,6 +813,13 @@ class KG:
                 if (not w or w["id"] == id
                         or w["status"] not in self.OPEN_WORK_STATUSES):
                     continue
+                # Different canonical target entities are never the same
+                # work, however similar the titles (templated titles
+                # like "Remove knob X (JK-n)" collide). Entity links
+                # partition dedup; the judge does not override them.
+                if (entity_id and w["entity_id"] and
+                        self.canonical_entity_id(w["entity_id"]) != entity_id):
+                    continue
                 v = judge.classify(
                     draft, f"{w['type']}: {w['title']}. {w['description']}",
                     kind="work_item")
@@ -792,7 +915,8 @@ class KG:
                               resolved_by: str = "human", at: str | None = None) -> dict:
         """Resolve a flagged contradiction. The loser is invalidated, not
         deleted: its valid_until closes at `at`, the contradicts edge
-        closes too, and a supersedes edge records the decision. Open work
+        closes too, carrying the resolution record in its evidence
+        (winner/loser/resolved_by/at — no separate supersedes edge). Open work
         justified by the loser is abandoned with a reason edge from the
         winner; work justified by the winner that was blocked on this
         contradiction has that precondition lifted."""
@@ -805,11 +929,17 @@ class KG:
             raise ValueError(f"no live contradicts edge between {winner_id} and {loser_id}")
         self.db.execute("UPDATE observations SET valid_until=?, status='invalidated' "
                         "WHERE id=?", (at, loser_id))
-        self.db.execute("UPDATE edges SET valid_until=? WHERE id=?", (at, edge["id"]))
+        ev_row = self.db.execute("SELECT evidence FROM edges WHERE id=?",
+                                 (edge["id"],)).fetchone()
+        try:
+            ev = json.loads(ev_row["evidence"] or "{}")
+        except (ValueError, TypeError):
+            ev = {}
+        ev["resolution"] = {"winner": winner_id, "loser": loser_id,
+                            "resolved_by": resolved_by, "resolved_at": at}
+        self.db.execute("UPDATE edges SET valid_until=?, evidence=? WHERE id=?",
+                        (at, json.dumps(ev), edge["id"]))
         self.db.commit()
-        self.add_edge("observation", winner_id, "observation", loser_id,
-                      "supersedes", resolved_by, 1.0,
-                      {"resolution": "contradiction resolved"}, valid_from=at)
         abandoned, unblocked = [], []
         for w in self.db.execute(
                 "SELECT w.id,w.status,w.preconditions FROM work_items w "
@@ -818,8 +948,9 @@ class KG:
                 "('proposed','ready','blocked')", (loser_id,)).fetchall():
             self.set_work_status(w["id"], "abandoned", resolution_obs_id=winner_id)
             self.add_edge("observation", winner_id, "work_item", w["id"],
-                          "resolved_by", resolved_by, 1.0,
-                          {"reason": f"justifying observation {loser_id} invalidated"},
+                          "affects", resolved_by, 1.0,
+                          {"effect": "abandoned",
+                           "reason": f"justifying observation {loser_id} invalidated"},
                           valid_from=at)
             abandoned.append(w["id"])
         for w in self.db.execute(
@@ -861,11 +992,20 @@ class KG:
                 docs.append(("work_item", r["id"],
                              f"{r['title']}. {r['description']}".strip(),
                              r["embedding"], r["status"]))
+        if "edge" in kinds:
+            # Edges (core + descriptive) are searchable assertions:
+            # "owned_by billing" finds the edge, not just its endpoints.
+            for r in self.db.execute("SELECT * FROM edges"):
+                docs.append(("edge", str(r["id"]),
+                             f"{r['type']} {r['src_kind']} {r['src_id']} "
+                             f"{r['dst_kind']} {r['dst_id']} "
+                             f"{r['evidence'] or ''}".strip(),
+                             None, r["type"]))
         return docs
 
     def rebuild_search_index(self) -> dict:
         """Rebuild the derived FTS5/BM25 index from stored text."""
-        docs = self._search_docs(("observation", "entity", "work_item"))
+        docs = self._search_docs(("observation", "entity", "work_item", "edge"))
         if self.fts5:
             self.db.execute("DELETE FROM search_index")
             self.db.executemany("INSERT INTO search_index(kind,ref_id,text) "
@@ -994,7 +1134,7 @@ class KG:
         work = rows("SELECT id,type,title,description,status,claimer,preconditions,entity_id,"
                     "created_by FROM work_items")
         edges = rows("SELECT src_kind,src_id,dst_kind,dst_id,type,asserted_by,"
-                     "confidence,valid_from,valid_until FROM edges")
+                     "confidence,evidence,valid_from,valid_until FROM edges")
         return {"entities": ents, "observations": obs, "work_items": work, "edges": edges}
 
 
@@ -1212,7 +1352,7 @@ class Sweep:
             if all(s and s.startswith("structured-sync") for s in srcs.values()):
                 continue
             v = self.judge_pair("entity", a, b, text_of[a], text_of[b])
-            if v["verdict"] == "same_as":
+            if v["verdict"] in ("duplicate", "same_as"):  # same_as = legacy cache
                 # Canonical = the structured / earlier / lexically-first id,
                 # preferring ids that look canonical (contain ':' kind prefix
                 # from a known system) — here: prefer structured source, then
@@ -1224,7 +1364,7 @@ class Sweep:
                     return (0 if (r[0] or "").startswith("structured") else 1, r[1], eid)
 
                 canon, dup = sorted((a, b), key=rank)
-                if self.kg.add_edge("entity", dup, "entity", canon, "same_as",
+                if self.kg.add_edge("entity", dup, "entity", canon, "duplicates",
                                     f"sweep:{self.judge.name}", v["confidence"],
                                     {"similarity": round(sim, 3), "run": self.run_id},
                                     valid_from=self.today):
@@ -1232,7 +1372,7 @@ class Sweep:
                         "UPDATE entities SET canonical_id=? WHERE id=? AND canonical_id IS NULL",
                         (canon, dup))
                     self.kg.db.commit()
-                    self.log("entity_same_as", {"duplicate": dup, "canonical": canon,
+                    self.log("entity_duplicate_merged", {"duplicate": dup, "canonical": canon,
                                                 "similarity": round(sim, 3),
                                                 "confidence": v["confidence"]})
         return {"pairs": len(pairs)}
@@ -1287,6 +1427,12 @@ class Sweep:
             if (not wa or not wb
                     or wa["status"] not in self.kg.OPEN_WORK_STATUSES
                     or wb["status"] not in self.kg.OPEN_WORK_STATUSES):
+                continue
+            # Different canonical target entities: never fuzzy-merge
+            # (see propose_work_deduped). Exact-key lane already ran.
+            if (wa["entity_id"] and wb["entity_id"] and
+                    self.kg.canonical_entity_id(wa["entity_id"]) !=
+                    self.kg.canonical_entity_id(wb["entity_id"])):
                 continue
             judged += 1
             v = self.judge_pair("work_item", a, b, text_of[a], text_of[b])
@@ -1499,7 +1645,9 @@ class Sweep:
                     if hit:
                         whys.append(f"condition satisfied by {hit}")
                         self.kg.add_edge("observation", hit, "work_item", w["id"],
-                                         "unblocks", "sweep:preconditions")
+                                         "affects", "sweep:preconditions", 1.0,
+                                         {"effect": "unblocked",
+                                          "reason": "observation condition satisfied"})
                     else:
                         satisfied = False
             if satisfied and w["status"] != "ready":
@@ -1565,7 +1713,9 @@ class Sweep:
                     self.kg.set_work_status(w["id"], "abandoned",
                                             resolution_obs_id=o["id"])
                     self.kg.add_edge("observation", o["id"], "work_item", w["id"],
-                                     "resolved_by", "sweep:permanent-determination")
+                                     "affects", "sweep:permanent-determination", 1.0,
+                                     {"effect": "abandoned",
+                                      "reason": "permanent determination"})
                     abandoned.append({"work_item": w["id"], "because": o["id"]})
                     self.log("work_abandoned", abandoned[-1])
                     break
@@ -1597,6 +1747,14 @@ def main(argv=None):
                    help="ISO date: show observations believed live then")
     p = sub.add_parser("search"); p.add_argument("text")
     p.add_argument("-k", type=int, default=10)
+    p.add_argument("--kinds", default="observation,entity,work_item",
+                   help="comma list; add 'edge' to search edge assertions")
+    p = sub.add_parser("add-edge",
+                       help="assert an edge: 6 core types are endpoint-"
+                            "validated; any other type is descriptive")
+    p.add_argument("src_kind"); p.add_argument("src_id")
+    p.add_argument("type"); p.add_argument("dst_kind"); p.add_argument("dst_id")
+    p.add_argument("--by", default="agent")
     p = sub.add_parser("resolve-contradiction")
     p.add_argument("--winner", required=True); p.add_argument("--loser", required=True)
     p.add_argument("--by", default="human"); p.add_argument("--at", default=None)
@@ -1641,7 +1799,14 @@ def main(argv=None):
     elif a.cmd == "query-entity":
         print(json.dumps(kg.query_entity(a.id, as_of=a.as_of), indent=2))
     elif a.cmd == "search":
-        print(json.dumps(kg.search(a.text, a.k), indent=2))
+        kinds = tuple(s for s in a.kinds.split(",") if s)
+        print(json.dumps(kg.search(a.text, a.k, kinds=kinds), indent=2))
+    elif a.cmd == "add-edge":
+        created = kg.assert_edge(a.src_kind, a.src_id, a.dst_kind, a.dst_id,
+                                 a.type, a.by)
+        print(json.dumps({"created": created,
+                          "type": normalize_edge_type(a.type),
+                          "core": normalize_edge_type(a.type) in CORE_EDGES}))
     elif a.cmd == "resolve-contradiction":
         print(json.dumps(kg.resolve_contradiction(a.winner, a.loser,
                                                   resolved_by=a.by, at=a.at),

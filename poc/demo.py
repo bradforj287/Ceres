@@ -59,8 +59,8 @@ def score(kg, gt, sweep_summaries):
     for a, b in gt["duplicate_pairs"]:
         if b in shortlists.get(a, []) or a in shortlists.get(b, []):
             cand_hits += 1
-    ent_pred = {k[1:] for k, v in judged.items() if k[0] == "entity" and v == "same_as"}
-    ent_gt = {pair_key(a, b) for a, b in gt["entity_same_as_pairs"]}
+    ent_pred = {k[1:] for k, v in judged.items() if k[0] == "entity" and v in ("duplicate", "same_as")}
+    ent_gt = {pair_key(a, b) for a, b in gt["entity_duplicate_pairs"]}
 
     # Confusion over ground-truth-labeled observation pairs.
     confusion = {}
@@ -73,7 +73,7 @@ def score(kg, gt, sweep_summaries):
     return {
         "duplicate": pr("duplicate", gt["duplicate_pairs"]),
         "contradicts": pr("contradicts", gt["contradicts_pairs"]),
-        "entity_same_as": {"tp": len(ent_gt & ent_pred),
+        "entity_duplicate": {"tp": len(ent_gt & ent_pred),
                            "fp": len(ent_pred - ent_gt),
                            "fn": len(ent_gt - ent_pred),
                            "missed": sorted(ent_gt - ent_pred),
@@ -262,7 +262,8 @@ def main():
                    created_at=TODAY_B, provenance={"seed": "phase-b-resolution"})
         kg.set_work_status(wid, "done", resolution_obs_id="obs:field-6")
         kg.add_edge("observation", "obs:field-6", "work_item", wid,
-                    "resolved_by", "cleanup-bot")
+                    "affects", "cleanup-bot", 1.0,
+                    {"effect": "completed", "reason": "field removed"})
     report["field_work_final"] = work_status(kg, wid)
 
     # --- Sweep 3: idempotence ---------------------------------------------

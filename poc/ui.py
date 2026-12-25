@@ -44,9 +44,13 @@ TEMPLATE = r"""<!DOCTYPE html>
 </div>
 <script>
 const DATA = __DATA__;
+// 6 core edge types (code branches on these) get distinct colors;
+// free-form descriptive types (owned_by, part_of, related, ...) share
+// the muted default.
 const EDGE_COLORS = {about:"#b9c2cc",justifies:"#2e7dd1",duplicates:"#e67e22",
- contradicts:"#d13b2e",related:"#9db8d2",same_as:"#8e44ad",depends_on:"#16a085",
- unblocks:"#27ae60",resolved_by:"#555"};
+ contradicts:"#d13b2e",depends_on:"#16a085",affects:"#8e44ad"};
+const DESCRIPTIVE_COLOR = "#9db8d2";
+const edgeColor = t => EDGE_COLORS[t] || DESCRIPTIVE_COLOR;
 const KIND_COLORS = {entity:"#2e7dd1",observation:"#f0a13c",work_item:"#27ae60"};
 let mode = "before", view = {x:0,y:0,s:1}, nodes = [], edges = [], byId = {};
 let drag = null, pan = null, selected = null;
@@ -101,7 +105,7 @@ function draw(){
   ctx.scale(view.s,view.s);
   for(const e of edges){
     if(!visible(e.a)||!visible(e.b)) continue;
-    ctx.strokeStyle=EDGE_COLORS[e.type]||"#999";
+    ctx.strokeStyle=edgeColor(e.type)||"#999";
     ctx.lineWidth=(e.type==="about"||e.type==="related")?0.7:1.8;
     ctx.setLineDash(e.type==="contradicts"?[5,4]:[]);
     ctx.beginPath(); ctx.moveTo(e.a.x,e.a.y); ctx.lineTo(e.b.x,e.b.y); ctx.stroke();
@@ -158,15 +162,15 @@ function inspect(n){
        (d.canonical_id?` · duplicate of ${d.canonical_id}`:"")+`</div>`;
   if(n.kind==="entity")
     h+=`<p>${d.description||""}</p><div class="kv">kind ${d.kind} · source ${d.source}`+
-       (d.canonical_id?` · same_as ${d.canonical_id}`:"")+`</div>`;
+       (d.canonical_id?` · duplicate of ${d.canonical_id}`:"")+`</div>`;
   if(n.kind==="work_item")
     h+=`<div class="kv">type ${d.type} · status <b>${d.status}</b> · created by ${d.created_by}`+
        (d.claimer?` · claimed by ${d.claimer}`:"")+`</div>`+
        (d.preconditions&&d.preconditions!=="[]"?`<p class="kv">preconditions: ${d.preconditions}</p>`:"");
   h+="<h3>Edges</h3>";
   for(const e of edges){
-    if(e.a===n) h+=`<div class="edge" style="color:${EDGE_COLORS[e.type]}">—${e.type}→ ${e.b.label} <span class="kv">(${e.by}${e.conf!=null?", conf "+e.conf:""})</span></div>`;
-    if(e.b===n) h+=`<div class="edge" style="color:${EDGE_COLORS[e.type]}">←${e.type}— ${e.a.label} <span class="kv">(${e.by}${e.conf!=null?", conf "+e.conf:""})</span></div>`;
+    if(e.a===n) h+=`<div class="edge" style="color:${edgeColor(e.type)}">—${e.type}→ ${e.b.label} <span class="kv">(${e.by}${e.conf!=null?", conf "+e.conf:""})</span></div>`;
+    if(e.b===n) h+=`<div class="edge" style="color:${edgeColor(e.type)}">←${e.type}— ${e.a.label} <span class="kv">(${e.by}${e.conf!=null?", conf "+e.conf:""})</span></div>`;
   }
   document.getElementById("inspect").innerHTML=h;
 }
@@ -180,9 +184,10 @@ function setMode(m){
 btnBefore.onclick=()=>setMode("before");
 btnAfter.onclick=()=>setMode("after");
 document.getElementById("legend").innerHTML =
-  Object.entries(EDGE_COLORS).map(([t,c])=>`<span class="sw" style="background:${c}"></span>${t}`).join("<br>")+
+  Object.entries(EDGE_COLORS).map(([t,c])=>`<span class="sw" style="background:${c}"></span>${t} (core)`).join("<br>")+
+  `<br><span class="sw" style="background:${DESCRIPTIVE_COLOR}"></span>descriptive (free-form type)`+
   `<br><br>● entity &nbsp; ▭ observation &nbsp; ◆ work item<br>`+
-  `dimmed = duplicate / same_as loser<br>gold ◆ = blocked · grey ◆ = abandoned · dark green ◆ = done`;
+  `dimmed = duplicates loser<br>gold ◆ = blocked · grey ◆ = abandoned · dark green ◆ = done`;
 setMode("before"); loop();
 </script></body></html>
 """

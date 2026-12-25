@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Step 3: offline mining sweep. Embeddings shortlist candidate pairs;
 the judge (a local model, or stub for plumbing) classifies duplicate /
-contradicts / related; entity duplicates merge via same_as; rule-based
+contradicts / related; entity duplicates merge via duplicates; rule-based
 work derivation; contradicted work blocks; preconditions evaluate;
 permanent determinations abandon removal work. Idempotent: verdicts
 cached by pair hash, re-running makes no new decisions."""

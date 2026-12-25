@@ -2,9 +2,9 @@
 """Comprehensive test suite for the knowledge-graph PoC.
 
 One command:  python3 poc/tests/test_suite.py
-Uses hash embedder + stub judge/miner (deterministic, no a local model, no
-model downloads). The a local model end-to-end integration test is
-poc/scripts/run-all.py on a local machine. demo.py remains alongside.
+Uses hash embedder + stub judge/miner (deterministic, no local model, no
+model downloads). The local-model end-to-end integration test is
+poc/scripts/run-all.py on the mini. demo.py remains alongside.
 """
 import json
 import os
@@ -314,6 +314,315 @@ class TestPermanentPolicy(KGTest):
         kgmod.Sweep(self.kg, kgmod.StubJudge(), today=TODAY).run()
         self.assertEqual(self.work("work:remove-JK-2001")["status"],
                          "abandoned")
+
+
+class TestObservationDedup(KGTest):
+    def test_sweep_merges_duplicate_observations(self):
+        self.kg.add_entity("field:x", "field", "x", "a field")
+        self.kg.observe("obs:old", "field x deprecated still read by "
+                                   "reporting service nightly export",
+                        author="a", about=("field:x",),
+                        created_at="2026-12-01T00:00:00+00:00")
+        self.kg.observe("obs:new", "field x deprecated still read by "
+                                   "reporting service nightly export job",
+                        author="b", about=("field:x",),
+                        created_at="2026-12-02T00:00:00+00:00")
+        kgmod.Sweep(self.kg, kgmod.StubJudge(), today=TODAY).run()
+        rows = {r["id"]: dict(r) for r in self.kg.db.execute(
+            "SELECT id,status,canonical_id FROM observations")}
+        # Earlier observation is canonical; later merges into it.
+        self.assertEqual(rows["obs:old"]["status"], "active")
+        self.assertEqual(rows["obs:new"]["status"], "duplicate")
+        self.assertEqual(rows["obs:new"]["canonical_id"], "obs:old")
+        edge = self.kg.db.execute(
+            "SELECT type FROM edges WHERE src_id='obs:new' "
+            "AND dst_id='obs:old'").fetchone()
+        self.assertEqual(edge[0], "duplicates")
+
+    def test_unlinked_observation_intake_and_hint(self):
+        r1 = self.kg.observe("obs:u1", "checkout latency spiked after "
+                                       "the deploy yesterday", author="a")
+        self.assertIsNone(r1["hint"])
+        r2 = self.kg.observe("obs:u2", "checkout latency spiked after "
+                                       "the deploy yesterday evening",
+                             author="b")
+        # Write accepted regardless; hint surfaces the near-duplicate.
+        self.assertIsNotNone(r2["hint"])
+        self.assertEqual(r2["hint"]["possible_duplicate_of"], "obs:u1")
+        hits = self.kg.search("checkout latency", k=2,
+                              kinds=("observation",))
+        self.assertEqual({h["id"] for h in hits}, {"obs:u1", "obs:u2"})
+
+
+class TestEntityDedup(KGTest):
+    def test_sweep_entity_duplicate_merge_and_alias_resolution(self):
+        self.kg.add_entity("field:legacy_user_id", "field",
+                           "legacy_user_id", "old user id column")
+        self.kg.add_entity("schema-field:legacyUserId", "field",
+                           "legacyUserId", "old user id column")
+        kgmod.Sweep(self.kg, kgmod.StubJudge(), today=TODAY).run()
+        canon = self.kg.canonical_entity_id("schema-field:legacyUserId")
+        self.assertIn(canon, ("field:legacy_user_id",
+                              "schema-field:legacyUserId"))
+        edge = self.kg.db.execute(
+            "SELECT type FROM edges WHERE type='duplicates' "
+            "AND src_kind='entity' AND dst_kind='entity'").fetchone()
+        self.assertIsNotNone(edge)
+
+    def test_structured_entities_never_merge(self):
+        self.kg.add_entity("knob:JK-1", "knob", "same_name",
+                           "identical description",
+                           source="structured-sync:flag-registry")
+        self.kg.add_entity("knob:JK-2", "knob", "same_name",
+                           "identical description",
+                           source="structured-sync:flag-registry")
+        kgmod.Sweep(self.kg, kgmod.StubJudge(), today=TODAY).run()
+        self.assertIsNone(self.kg.db.execute(
+            "SELECT 1 FROM edges WHERE type='duplicates' "
+            "AND src_kind='entity'").fetchone())
+
+
+class TestPreconditionTransitions(KGTest):
+    def test_not_before_and_depends_on_flip_ready(self):
+        kgmod.sync_flags(self.kg, FLAGS, TODAY)
+        self.assertEqual(self.work("work:remove-JK-3")["status"], "blocked")
+        # Clock advances past rollout+30d.
+        kgmod.Sweep(self.kg, kgmod.StubJudge(), today="2027-01-10").run()
+        self.assertEqual(self.work("work:remove-JK-3")["status"], "ready")
+        # depends_on: blocked until dependency done.
+        self.kg.propose_work("work:dep", "migration", "Migrate readers",
+                             created_by="miner:stub", status="ready")
+        self.kg.propose_work(
+            "work:main", "cleanup", "Drop the column",
+            created_by="miner:stub", status="blocked",
+            preconditions=[{"kind": "depends_on", "work_item": "work:dep"}])
+        kgmod.Sweep(self.kg, kgmod.StubJudge(), today=TODAY).run()
+        self.assertEqual(self.work("work:main")["status"], "blocked")
+        self.kg.set_work_status("work:dep", "done")
+        kgmod.Sweep(self.kg, kgmod.StubJudge(), today=TODAY).run()
+        self.assertEqual(self.work("work:main")["status"], "ready")
+
+
+class TestJudgeFailurePaths(KGTest):
+    def test_parse_failure_is_unrelated_and_counted(self):
+        class GarbageJudge(kgmod.LocalModelJudge):
+            def __init__(self):
+                self.parse_failures = 0
+                self.calls = 0
+
+            def start(self):
+                pass
+
+            def close(self):
+                pass
+
+            def _ask(self, prompt):
+                return "I cannot decide, sorry!"
+
+        judge = GarbageJudge()
+        v = judge.classify("remove x", "keep x", kind="observation")
+        self.assertEqual(v["verdict"], "unrelated")
+        self.assertTrue(v["parse_failure"])
+        self.assertEqual(judge.parse_failures, 1)
+
+    def test_verdict_cache_avoids_second_judge_call(self):
+        self.kg.observe("obs:a", "field x deprecated still read by "
+                                 "reporting nightly", author="a")
+        self.kg.observe("obs:b", "field x deprecated still read by "
+                                 "reporting nightly export", author="b")
+        judge = kgmod.StubJudge()
+        kgmod.Sweep(self.kg, judge, today=TODAY).run()
+        calls1 = judge.calls
+        self.assertGreater(calls1, 0)
+        kgmod.Sweep(self.kg, judge, today=TODAY).run()
+        self.assertEqual(judge.calls, calls1)  # all verdicts cached
+
+
+class TestSyncStateChanges(KGTest):
+    def test_rollout_completes_between_syncs(self):
+        kgmod.sync_flags(self.kg, FLAGS, TODAY)
+        self.assertEqual(self.work("work:remove-JK-4")["status"], "blocked")
+        updated = [dict(f) for f in FLAGS]
+        updated[3].update(rollout_state="complete",
+                          rollout_completed="2026-11-01")
+        r = kgmod.sync_flags(self.kg, updated, TODAY)
+        # Work already exists from first sync; sync does not recreate or
+        # update its preconditions (documented gap: sweep must flip it
+        # via observation condition, or sync needs an update path).
+        self.assertEqual(r["work_created"], 0)
+        self.assertEqual(self.work("work:remove-JK-4")["status"], "blocked")
+
+
+class TestResolutionPaths(KGTest):
+    def test_resolve_without_live_edge_raises(self):
+        self.kg.observe("obs:a", "remove the flag", author="a")
+        self.kg.observe("obs:b", "keep the flag", author="b")
+        with self.assertRaises(ValueError):
+            self.kg.resolve_contradiction("obs:a", "obs:b")
+
+    def test_winner_work_unblocked_loser_work_abandoned(self):
+        self.kg.add_entity("knob:JK-9", "knob", "flag9", "a flag")
+        self.kg.observe("obs:remove", "JK-9 dead code remove it",
+                        author="a", about=("knob:JK-9",))
+        self.kg.observe("obs:keep", "JK-9 permanent kill switch keep it",
+                        author="b", about=("knob:JK-9",))
+        self.kg.add_edge("observation", "obs:remove", "observation",
+                         "obs:keep", "contradicts", "test",
+                         valid_from=TODAY)
+        self.kg.propose_work("work:remove-jk9", "flag-removal",
+                             "Remove JK-9", entity_id="knob:JK-9",
+                             created_by="miner:stub", status="blocked",
+                             preconditions=[{
+                                 "kind": "contradiction",
+                                 "observation": "obs:remove",
+                                 "with": "obs:keep"}],
+                             justified_by=("obs:remove",))
+        res = self.kg.resolve_contradiction("obs:keep", "obs:remove")
+        self.assertEqual(res["work_abandoned"], ["work:remove-jk9"])
+        self.assertEqual(self.work("work:remove-jk9")["status"],
+                         "abandoned")
+
+
+class TestSearchAndCaps(KGTest):
+    def test_search_excludes_duplicate_work(self):
+        self.kg.propose_work("work:a", "cleanup", "Remove dead export",
+                             created_by="miner:stub", status="ready")
+        self.kg.propose_work("work:b", "cleanup", "Remove dead export",
+                             created_by="miner:stub", status="duplicate")
+        hits = self.kg.search("dead export", k=5, kinds=("work_item",))
+        self.assertEqual([h["id"] for h in hits], ["work:a"])
+
+    def test_word_cap_entity_and_work(self):
+        with self.assertRaises(Exception):
+            self.kg.add_entity("field:big", "field", "big",
+                               "word " * 501)
+        with self.assertRaises(Exception):
+            self.kg.propose_work("work:big", "cleanup", "word " * 501)
+
+
+class TestEdgeVocabulary(KGTest):
+    """6 core edges + free-form descriptive edges (2026-12-25)."""
+
+    def test_descriptive_edge_write_read_search_snapshot(self):
+        self.kg.add_entity("field:legacy_status_code", "field",
+                           "legacy_status_code", "old status column")
+        self.kg.add_entity("team:payments", "team", "payments", "")
+        self.kg.add_entity("table:orders", "table", "orders", "")
+        self.assertTrue(self.kg.assert_edge(
+            "entity", "field:legacy_status_code", "entity", "team:payments",
+            "owned_by", "agent:explorer"))
+        self.assertTrue(self.kg.assert_edge(
+            "entity", "field:legacy_status_code", "entity", "table:orders",
+            "part-of", "agent:explorer"))  # normalized to part_of
+        owned = self.kg.list_edges(type_="owned_by")
+        self.assertEqual(len(owned), 1)
+        self.assertEqual(owned[0]["dst_id"], "team:payments")
+        self.assertEqual(owned[0]["asserted_by"], "agent:explorer")
+        self.assertEqual(len(self.kg.list_edges(type_="part_of")), 1)
+        hits = self.kg.search("owned_by payments", k=5, kinds=("edge",))
+        self.assertTrue(any(h["kind"] == "edge"
+                            and "owned_by" in h["text"] for h in hits))
+        snap_types = {e["type"] for e in self.kg.snapshot()["edges"]}
+        self.assertTrue({"owned_by", "part_of"} <= snap_types)
+        self.assertNotIn("owned_by", kgmod.CORE_EDGES)
+        self.assertEqual(len(kgmod.CORE_EDGES), 6)
+
+    def test_core_edge_endpoint_validation(self):
+        # Core types with wrong endpoint kinds are rejected (no spoofing
+        # behavioral edges from descriptive writes).
+        for src, dst, t in (("entity", "entity", "contradicts"),
+                            ("work_item", "observation", "justifies"),
+                            ("entity", "work_item", "about"),
+                            ("observation", "entity", "depends_on"),
+                            ("entity", "observation", "duplicates"),
+                            ("work_item", "observation", "affects"),
+                            ("observation", "observation", "Contradicts "),
+                            ):
+            # last one is actually valid kinds; handle separately below
+            if t.strip().lower() == "contradicts" and src == "observation":
+                continue
+            with self.assertRaises(ValueError, msg=f"{src}->{dst} {t}"):
+                self.kg.assert_edge(src, "x", dst, "y", t, "agent")
+        # Case/separator variants normalize onto core and validate.
+        self.assertTrue(self.kg.assert_edge(
+            "observation", "obs:a", "observation", "obs:b",
+            "Contradicts", "agent"))
+        self.assertEqual(len(self.kg.list_edges(type_="contradicts")), 1)
+
+    def test_descriptive_edge_has_no_behavioral_effect(self):
+        # A free-form "blocks" / "disagrees_with" edge must not block
+        # work, abandon work, or merge anything: only core types drive
+        # behavior. (Neutral observation text so no core rule fires.)
+        self.kg.add_entity("knob:JK-9", "knob", "checkout_v2", "flag")
+        self.kg.observe("obs:a", "JK-9 checkout_v2 rollout metrics look "
+                        "stable this week", author="a", about=["knob:JK-9"])
+        self.kg.observe("obs:b", "JK-9 checkout_v2 error budget is "
+                        "healthy this week", author="b", about=["knob:JK-9"])
+        self.kg.propose_work("work:remove-JK-9", "flag-removal",
+                             "Remove JK-9", entity_id="knob:JK-9",
+                             created_by="structured-sync:flag-registry",
+                             status="ready", justified_by=("obs:b",))
+        self.kg.assert_edge("observation", "obs:a", "observation",
+                            "obs:b", "disagrees_with", "agent")
+        self.kg.assert_edge("observation", "obs:a", "work_item",
+                            "work:remove-JK-9", "blocks", "agent")
+        kgmod.Sweep(self.kg, kgmod.StubJudge(), today=TODAY).run()
+        w = self.work("work:remove-JK-9")
+        self.assertEqual(w["status"], "ready")  # not blocked/abandoned
+        self.assertEqual(json.loads(w["preconditions"] or "[]"), [])
+        self.assertEqual(self.kg.list_edges(type_="depends_on"), [])
+        self.assertEqual(self.kg.list_edges(type_="affects"), [])
+        self.assertEqual(self.kg.list_edges(type_="contradicts"), [])
+
+    def test_legacy_edge_type_migration(self):
+        import sqlite3
+        path = os.path.join(self.tmp, "old.db")
+        db = sqlite3.connect(path)
+        db.execute(
+            "CREATE TABLE edges(id INTEGER PRIMARY KEY AUTOINCREMENT,"
+            "src_kind TEXT,src_id TEXT,dst_kind TEXT,dst_id TEXT,type TEXT,"
+            "asserted_by TEXT,confidence REAL,evidence TEXT,created_at TEXT,"
+            "valid_from TEXT,valid_until TEXT,"
+            "UNIQUE(src_kind,src_id,dst_kind,dst_id,type))")
+        rows = [
+            ("entity", "field:legacyUserId", "entity",
+             "field:legacy_user_id", "same_as", "sweep:old", 0.9, "{}",
+             "2026-12-24", "2026-12-24", None),
+            ("observation", "obs:keep", "work_item", "work:rm",
+             "resolved_by", "human", 1.0, '{"reason": "permanent"}',
+             "2026-12-24", "2026-12-24", None),
+            ("observation", "obs:done", "work_item", "work:wait",
+             "unblocks", "sweep:preconditions", 1.0, "{}",
+             "2026-12-24", "2026-12-24", None),
+            ("observation", "obs:keep", "observation", "obs:rm",
+             "contradicts", "sweep:old", 0.8, '{"similarity": 0.84}',
+             "2026-12-24", "2026-12-24", "2026-12-25"),
+            ("observation", "obs:keep", "observation", "obs:rm",
+             "supersedes", "human", 1.0, "{}", "2026-12-25",
+             "2026-12-25", None),
+        ]
+        db.executemany("INSERT INTO edges(src_kind,src_id,dst_kind,dst_id,"
+                       "type,asserted_by,confidence,evidence,created_at,"
+                       "valid_from,valid_until) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                       rows)
+        db.commit(); db.close()
+        kg = kgmod.KG(path, kgmod.get_embedder("hash"))
+        types = {r[0] for r in kg.db.execute("SELECT type FROM edges")}
+        self.assertTrue(types <= set(kgmod.CORE_EDGES), types)
+        self.assertEqual(len(kg.list_edges(type_="duplicates")), 1)
+        affects = {(e["dst_id"],
+                    json.loads(e["evidence"])["effect"])
+                   for e in kg.list_edges(type_="affects")}
+        self.assertEqual(affects, {("work:rm", "abandoned"),
+                                   ("work:wait", "unblocked")})
+        contra = kg.list_edges(type_="contradicts")
+        self.assertEqual(len(contra), 1)
+        res = json.loads(contra[0]["evidence"])["resolution"]
+        self.assertEqual((res["winner"], res["loser"]),
+                         ("obs:keep", "obs:rm"))
+        # Idempotent: reopening does not re-convert or duplicate.
+        kg2 = kgmod.KG(path, kgmod.get_embedder("hash"))
+        self.assertEqual(len(kg2.list_edges()), 4)
 
 
 if __name__ == "__main__":
