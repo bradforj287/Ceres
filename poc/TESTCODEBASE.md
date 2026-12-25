@@ -1,5 +1,20 @@
 # End-to-end test on a planted-issue codebase (2026-12-24)
 
+## Rule: full simulation on every change (2026-12-25)
+
+Every change to Ceres — schema, edge vocabulary, sweep/miner/judge
+logic, prompts — requires a full end-to-end simulation run before it
+counts as tested: the local model filling **all** model roles
+(explorer, sweep judge, triage bit-flip, miner, working agent) over
+this planted test codebase, scored against `GROUND_TRUTH.md`, with a
+second sweep for idempotence and an edge-type census. Unit tests +
+stub demo are necessary but **not sufficient**. (Origin: the Dec 25
+edge-vocabulary reduction initially shipped with the local-model e2e
+skipped; this rule closes that gap.) Record each run dated below
+with scores vs ground truth and vs the previous run. The 2026-12-25
+run at the end of this file is the first under the rule.
+
+
 "Can we test our demo on an actual codebase... script a local model
 to act as the explorer agent, working agent, etc." Then: comprehensive
 test suite, two-tier work generation (cheap triage bit-flip + stronger
@@ -173,3 +188,89 @@ a local model, ~13.7 min; sweep judge calls 49 + 24, 0 parse failures):
   lane's cost is judge calls; verdict caching makes re-runs cheap.
 
 a local model shut down after; verified no listener/process. 
+
+## Full simulation run (local machine, 2026-12-25, first under the rule)
+
+A local model in **all** model roles against the new 6-edge vocabulary
+(about / justifies / duplicates / contradicts / depends_on /
+affects + free-form descriptive). Structured sync is deterministic
+by design (golden path, not a model role). BGE-M3 embeddings,
+offline cache. Note: `run-all.py` defaults triage to the heuristic
+classifier, so steps ran individually with
+`04-triage.py --classifier local`. Log:
+`results/run-2026-12-25.log`; DB `results/test.db`.
+
+**Attempt 1 surfaced three deterministic bugs** (all fixed + regression
+tests, suite 30 → 33, then the full sim re-ran fresh):
+
+1. **Triage crash**: `LocalModelTriage` asked with `max_tokens=10`;
+   reasoning ate the budget, content came back `None`, `.strip()`
+   crashed. Fix: 512 tokens, empty/unparseable answer defaults to
+   worth-mining (high recall), `llm_ask` None-guarded.
+2. **R1 negation**: rule derivation created removal work for the
+   trap field `legacy_region_code` from an observation saying
+   "explicitly **not** deprecated". Fix: skip when every deprecation
+   mention is negated.
+3. **Abandon-on-permanent vs bundled claims**: both explorers bundled
+   both sides of the JK-2001 contradiction into single observations,
+   so the judge (defensibly) called the pair `related`, no
+   `contradicts` edge existed, and abandon fired on a disputed
+   permanence claim. Fix: a live textual removal assertion about the
+   entity defers abandon and blocks the work, edge or no edge. (A
+   first version of the fix wrote a precondition shape the evaluator
+   couldn't read — caught by sweep 2 of attempt 2, fixed, second-sweep
+   regression added.)
+
+**Attempt 2 (the scored run), ~10 min wall:**
+
+- **Sync** (deterministic): 5 entities, 4 work; re-sync 0/0.
+- **Explorers**: 12 observations (6+6), every planted issue found,
+  trap field explicitly called not-deprecated, both contradictions
+  captured (bundled into single observations — atomicity finding).
+- **Sweep judge**: 51 calls, 0 parse failures, 376 s. Zero duplicate
+  merges, zero `contradicts` edges (bundled claims again). Derived
+  both field removals, **no trap work** (fix 2 verified live).
+  JK-2001 abandon **deferred**, work blocked (fix 3 verified live).
+- **Triage (local-model bit-flip)**: 6/9 flagged. Correct skips: trap
+  field, JK-2003 (wait-30). Miss: `legacy_status_code` skipped, so
+  the miner never attached its audit/reader blocking reason — its
+  removal work ended **ready** instead of blocked. Triage recall is
+  load-bearing; heuristic tier flagged 8/8 on Dec 24.
+- **Miner**: 6 proposals → 3 created (billing migration,
+  format_currency dedup, dead module), 3 exact-merged (JK-2001,
+  JK-2005, legacy_user_id — miner's blocked reasons carried over).
+  Precision 6/6 on-target with one blemish: the billing migration
+  title says migrate off `legacy_region_code` too (active field).
+  Recall: every planted issue has work; fewer proposals than Dec 24
+  (9 → 6) because triage gated two entities out.
+- **Sweep 2**: 0 judge calls (cache), proposed → ready flips,
+  JK-2001 stays blocked. **Sweep 3** (post-work): 6 calls judging
+  the resolution observation's pairs, no new actions — idempotent.
+- **Working agent**: claimed `work:remove-JK-2005`, removed flag +
+  digest branch in `services/flags.py`, 4/4 codebase tests pass,
+  resolution observation written, work done.
+- **Search** `legacy_status_code`: work item #1, entity #2,
+  observations #3–4 (emb/BM25 ranks 1–4) — identifier dominates.
+- **Edge census**: about 21, justifies 9, related 17 (descriptive).
+  Zero legacy types (same_as/resolved_by/unblocks/supersedes).
+  contradicts/duplicates/depends_on/affects: 0 this run — the
+  vocabulary is exercised unevenly by this codebase; `affects`
+  appeared in attempt 1 (abandon) and is unit-tested.
+- **Descriptive edges**: no natural assertion point in the pipeline;
+  explicit check against the run DB (assert `part_of`, edge search,
+  snapshot) passed, check edge removed after.
+
+**Final work list (9)**: blocked — JK-2001, JK-2003, JK-2004,
+`user_profile.legacy_user_id`; ready — billing migration,
+format_currency dedup, dead module, `orders.legacy_status_code`
+(should be blocked — triage miss above); done — JK-2005.
+
+**Vs Dec 24**: miner precision 9/9 → 6/6 (one title blemish),
+proposals 9 → 6 (triage gating), JK-2001 blocked both runs (Dec 24
+via contradicts edge, Dec 25 via textual-dispute guard), trap clean
+both runs after fix, working agent identical success. New findings:
+triage recall gates miner recall; explorer claim-bundling defeats
+contradiction edges (atomicity lever, G4); keyword rules need
+negation/dispute guards.
+
+Local model shut down after; verified no listener/process.

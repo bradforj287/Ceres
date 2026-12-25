@@ -8,6 +8,15 @@ seeded demo (`poc/demo.py`, 13 feature checks + judge scorecard), and
 the planted-codebase end-to-end run (`poc/scripts/run-all.py` on the
 mini with BGE-M3 + local model; see `poc/TESTCODEBASE.md`).
 
+**Rule (2026-12-25): full simulation on every change.** Every
+Ceres change (schema, edge vocabulary, sweep/miner/judge logic,
+prompts) requires a full end-to-end simulation before it counts as
+tested — local model in all roles (explorer, sweep judge, triage,
+miner, working agent) over the planted test codebase, scored vs
+ground truth, second sweep for idempotence, edge-type census. Unit
+tests + stub demo are necessary but not sufficient. See
+`poc/TESTCODEBASE.md` for the dated run record.
+
 Coverage levels: **e2e** = exercised through the numbered scripts /
 planted codebase with real embeddings and a real judge model;
 **unit** = deterministic suite or demo feature checks only;

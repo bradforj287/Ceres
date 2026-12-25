@@ -47,7 +47,7 @@ def llm_ask(prompt, max_tokens=1800):
     req = urllib.request.Request(BASE + "/chat/completions", data=body,
                                  headers=headers)
     with urllib.request.urlopen(req, timeout=600) as r:
-        return json.load(r)["choices"][0]["message"]["content"]
+        return json.load(r)["choices"][0]["message"].get("content") or ""
 
 
 class LLMSession:

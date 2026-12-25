@@ -1492,6 +1492,15 @@ class Sweep:
             text = o["text"].lower()
             if "deprecat" not in text:
                 continue
+            # Negation guard (2026-12-25 sim): "explicitly not
+            # deprecated" is evidence FOR keeping the field; keyword
+            # matching alone derived removal work for the trap field
+            # legacy_region_code. Skip when every deprecation mention
+            # is negated.
+            mentions = [m.start() for m in re.finditer(r"deprecat", text)]
+            if all(re.search(r"\b(not|never|isn't|isnt|aren't|no)\b[^.]{0,30}$",
+                             text[max(0, i - 40):i]) for i in mentions):
+                continue
             ents = self.kg.db.execute(
                 "SELECT e.id,e.kind,e.name FROM edges ed JOIN entities e "
                 "ON e.id=ed.dst_id WHERE ed.src_kind='observation' AND ed.src_id=? "
@@ -1609,10 +1618,21 @@ class Sweep:
                         "SELECT id FROM edges WHERE type='contradicts' "
                         "AND valid_until IS NULL AND ((src_id=? AND dst_id=?) "
                         "OR (src_id=? AND dst_id=?))",
-                        (p["observation"], p["with"], p["with"],
-                         p["observation"])).fetchone()
-                    if live:
+                        (p.get("observation"), p.get("with"),
+                         p.get("with"), p.get("observation"))).fetchone()
+                    if live or not p.get("observation"):
                         satisfied = False
+                    elif p.get("textual"):
+                        # Textual dispute (no edge): satisfied only
+                        # when the removal claim is no longer active
+                        # (resolved/superseded), not merely edgeless.
+                        row = self.kg.db.execute(
+                            "SELECT status FROM observations WHERE id=?",
+                            (p.get("with"),)).fetchone()
+                        if row and row[0] == "active":
+                            satisfied = False
+                        else:
+                            whys.append("textual dispute resolved")
                     else:
                         whys.append("contradiction resolved")
                 elif p["kind"] == "not_before":
@@ -1697,18 +1717,50 @@ class Sweep:
                             "SELECT status FROM observations WHERE id=?",
                             (x,)).fetchone() or [None])[0] == "active"
                         for x in (e["src_id"], e["dst_id"]))]
-                    if live:
+                    # Textual dispute guard (2026-12-25 sim): explorers
+                    # bundled both sides into single observations, so
+                    # the judge saw agreement ("related"), no
+                    # contradicts edge existed, and abandon fired on a
+                    # disputed permanence claim. A live removal
+                    # assertion about the same entity is a dispute
+                    # whether or not an edge records it.
+                    removal_claims = [
+                        r["id"] for r in self.kg.db.execute(
+                            "SELECT o.id,o.text FROM observations o "
+                            "JOIN edges e ON e.src_kind='observation' "
+                            "AND e.src_id=o.id AND e.type='about' "
+                            "AND e.dst_id=? WHERE o.status='active'",
+                            (w["entity_id"],))
+                        if any(p in r["text"].lower() for p in (
+                            "should be removed", "ready to remove",
+                            "ready for removal", "routine cleanup",
+                            "no operational purpose"))]
+                    if live or removal_claims:
                         deferral = {"work_item": w["id"],
                                     "permanence_observation": o["id"],
                                     "live_contradictions":
                                         [[e["src_id"], e["dst_id"]]
-                                         for e in live]}
+                                         for e in live],
+                                    "removal_claims": removal_claims}
                         self.abandon_deferred.append(deferral)
                         pre = json.loads(w["preconditions"] or "[]")
                         if not any(p.get("kind") == "contradiction"
                                    for p in pre):
+                            pre.append({"kind": "contradiction",
+                                        "observation": o["id"],
+                                        "with": (removal_claims or [o["id"]])[0],
+                                        "textual": bool(removal_claims),
+                                        "condition": "permanence disputed "
+                                                     "by removal claim",
+                                        "entity_id": w["entity_id"]})
+                            self.kg.db.execute(
+                                "UPDATE work_items SET preconditions=? "
+                                "WHERE id=?", (json.dumps(pre), w["id"]))
+                            self.kg.db.commit()
                             self.log("work_abandon_deferred_contradiction",
                                      deferral)
+                        if w["status"] != "blocked":
+                            self.kg.set_work_status(w["id"], "blocked")
                         break
                     self.kg.set_work_status(w["id"], "abandoned",
                                             resolution_obs_id=o["id"])

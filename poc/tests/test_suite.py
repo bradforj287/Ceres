@@ -625,5 +625,63 @@ class TestEdgeVocabulary(KGTest):
         self.assertEqual(len(kg2.list_edges()), 4)
 
 
+class TestSimFindings20261225(KGTest):
+    """Regressions from the 2026-12-25 full local-model simulation."""
+
+    def test_not_deprecated_derives_no_removal_work(self):
+        self.kg.add_entity("field:orders.legacy_region_code", "field",
+                           "orders.legacy_region_code", "tax region")
+        self.kg.observe(
+            "obs:trap", "legacy_region_code is explicitly not "
+                        "deprecated despite its name; tax reporting "
+                        "depends on it",
+            author="explorer-a",
+            about=("field:orders.legacy_region_code",))
+        kgmod.Sweep(self.kg, kgmod.StubJudge(), today=TODAY).run()
+        self.assertEqual(self.kg.db.execute(
+            "SELECT COUNT(*) FROM work_items").fetchone()[0], 0)
+
+    def test_abandon_deferred_by_textual_removal_claim(self):
+        # Bundled observations -> judge says related, no contradicts
+        # edge; abandon-on-permanent must still defer.
+        self.kg.add_entity("knob:JK-2001", "knob", "new_checkout_flow",
+                           "checkout flag", source="structured-sync:x")
+        self.kg.propose_work("work:remove-JK-2001", "flag-removal",
+                             "Remove knob new_checkout_flow (JK-2001)",
+                             entity_id="knob:JK-2001",
+                             created_by="structured-sync:flag-registry",
+                             status="ready")
+        self.kg.observe("obs:a", "JK-2001 rollout complete, but "
+                                 "documented as a permanent emergency "
+                                 "kill switch that must not be removed",
+                        author="explorer-a", about=("knob:JK-2001",))
+        self.kg.observe("obs:b", "Contradiction: JK-2001 permanent "
+                                 "kill switch vs docs saying it should "
+                                 "be removed as routine cleanup",
+                        author="explorer-b", about=("knob:JK-2001",))
+        summary = kgmod.Sweep(self.kg, kgmod.StubJudge(),
+                              today=TODAY).run()
+        self.assertEqual(summary["abandoned"], [])
+        self.assertEqual(len(summary["abandon_deferred"]), 1)
+        self.assertEqual(self.work("work:remove-JK-2001")["status"],
+                         "blocked")
+        # Second sweep: precondition evaluation must not crash on the
+        # textual-dispute precondition, nor flip the work ready.
+        kgmod.Sweep(self.kg, kgmod.StubJudge(), today=TODAY).run()
+        self.assertEqual(self.work("work:remove-JK-2001")["status"],
+                         "blocked")
+
+    def test_local_model_triage_empty_answer_defaults_to_mine(self):
+        triage = miner.LocalModelTriage(lambda prompt, max_tokens=0: None)
+        verdict = triage({"id": "knob:X", "name": "x"},
+                         [{"text": "something"}])
+        self.assertTrue(verdict["worth_mining"])
+        triage_no = miner.LocalModelTriage(
+            lambda prompt, max_tokens=0: "No.")
+        self.assertFalse(triage_no({"id": "knob:X", "name": "x"},
+                                   [{"text": "something"}])
+                         ["worth_mining"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -45,8 +45,13 @@ class LocalModelTriage:
             "Does this entity likely need maintenance work (removal, "
             "migration, cleanup, deduplication)? Answer ONLY yes or no.\n"
             f"Entity: {entity['id']} {entity['name']}\nObservations:\n{obs}",
-            max_tokens=10)
-        return {"worth_mining": raw.strip().lower().startswith("yes"),
+            # Reasoning models spend tokens before answering; 10 was
+            # too few and content came back empty (2026-12-25 sim).
+            max_tokens=512)
+        raw = (raw or "").strip()
+        # Unparseable/empty answer: high-recall default, mine it.
+        worth = not raw.lower().startswith("no")
+        return {"worth_mining": worth,
                 "signals": [], "classifier": self.name, "raw": raw[:50]}
 
 
