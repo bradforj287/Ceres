@@ -1,0 +1,158 @@
+# Simulations: standing rules and the 90-day longitudinal sim
+
+## Standing rules 
+
+1. **Full simulation on every change** (2026-12-25): every Ceres change
+   requires a full end-to-end simulation — local model in all roles
+   (explorer, sweep judge, triage, miner, working agent) over the
+   planted test codebase, scored against `GROUND_TRUTH.md`, second
+   sweep for idempotence, edge-type census, recorded dated in
+   `poc/TESTCODEBASE.md`. Unit tests + stub demo are necessary, not
+   sufficient.
+2. **Local-agent testing** (2026-12-28): all Ceres testing includes
+   the local agents (local model on a local machine) in the loop.
+   Stub/deterministic runs are the fast inner loop and baseline
+   evidence only, never the final evidence. Shut the local model
+   server down after runs and verify no listener remains.
+3. **Always publish** (2026-12-28): when a Ceres iteration is done,
+   upload it to GitHub (`Ceres`) via the scrubbed public
+   tree, verify the remote head, and report the commit. Standing
+   approval for this project; no need to ask first.
+4. **Iterate deep** (2026-12-28): background budget is generous;
+   iterate past first green when meaningful gaps remain.
+
+## The 90-day longitudinal simulation (2026-12-28)
+
+Origin: The proposal — "a persistent, multi-cycle simulation
+against an evolving codebase… run Ceres for 90 simulated days without
+resetting its database… The current demo tests whether Ceres can
+acquire intelligence. The next demo should test whether the
+intelligence compounds."
+
+`poc/longitudinal_sim.py` keeps **one DB** across 90 simulated days
+(injected clock), mutates a copy of the planted codebase, injects
+agent observations / stale docs / flag-registry changes on schedule,
+runs sweep + triage + mine phases, and scores checkpoint assertions.
+Every model-role call is counted by role and day (judge uncached
+calls, triage, miner, embedding texts), so inference economics are
+measured, not asserted.
+
+Spine arc: Day 1 deprecated field discovered, billing still depends →
+Day 5 duplicate discovery → Day 8 unlinked rediscovery → Day 12
+audit contradiction → Day 15 billing migrates → Day 16 resolution,
+cleanup actionable → Day 18 claim stresses → Day 20 removal →
+Day 30/35 stale docs (must not resurrect) → Day 40 registry state
+changes → Day 45–60 stale claim lease → Day 60 genuine
+reintroduction (must create fresh work) → Day 75 second migration →
+Day 80 second removal → Day 85 stale again → Day 88 no-change cycle
+cost → Day 90 idempotence + edge census.
+
+### Baseline (before fixes, stub judge, 2026-12-28)
+
+**11/24 checkpoints, 95 model calls** (judge 47, triage 24, miner 24).
+Report: `poc/longitudinal-results/baseline-2026-12-28-stub.md`.
+Failures, each a compounding-intelligence defect:
+
+- Trap field mined for removal ("not deprecated" read as deprecated).
+- Unlinked observation never linked (G2).
+- Claim guards absent: blocked work claimable, double-claim steals
+  the claim (G5); stale claims never expire.
+- **Stale doc resurrects removal work** after completion (Day 30/35):
+  done work was not a tombstone; the miner re-proposed under a new
+  title slug.
+- Registry state changes ignored (G1): ramping→complete stayed
+  claimed/blocked; ready→permanent stayed ready.
+- **Reintroduction produced no fresh work** (Day 60): the stale-
+  resurrected item absorbed it, justified by pre-removal evidence.
+  Identity was text/title-based, not epoch-based.
+
+### Fixes driven by the sim (2026-12-28)
+
+Architecture: **claims and work are per-epoch**. An entity has a
+lifecycle (present → removed/tombstoned → reintroduced as generation
+N+1); validity intervals close instead of deleting.
+
+- Injected simulated clock through KG/Sweep/sync (timestamps were
+  leaking wall-clock time into longitudinal state).
+- Completion of removal work tombstones the entity and closes its
+  current claims (`superseded`, validity closed).
+- Sweep lifecycle pass: claims about a removed entity whose
+  provenance `source_date` predates removal are `stale` on arrival;
+  current-source reintroduction claims flip the entity to a new
+  generation. Stale-vs-reintroduced is decided by provenance time
+  vs removal time, not text similarity.
+- Episode work identity: generation ≥2 derives
+  `work:remove-<field>-g2`; miner slugs are generation-suffixed;
+  removal proposals for removed entities are suppressed as
+  tombstone hits.
+- Observation judging is active-claims-only (no merging across epoch
+  boundaries); duplicates close validity at merge; current-state
+  search excludes duplicate/invalidated/stale/superseded claims
+  (`include_historical=True` for audit search).
+- G1: sync propagates registry changes — ramping→complete rewrites
+  preconditions to not-before+30d; ready→permanent abandons open
+  removal work with a state-change observation; claimed/done work
+  is never rewritten.
+- G5: atomic `claim_work` (ready-only, one claimer, 14-day lease),
+  legacy `set_work_status("claimed")` routes through it, sweep
+  expires stale leases back to ready.
+- G2: sweep links unlinked observations by verbatim identifier.
+- G3: alias union views in `observations_about`/`query_entity`.
+- G6: judge errors fail soft per pair and are never cached; parse
+  failures are not cached as verdicts.
+- G10: embedding-model mixing in one DB is refused at open.
+- Negation guards in triage/miner (trap field), miner never proposes
+  field-removal for non-field entities, derivation ignores removal
+  records, precondition evidence must postdate the work and cannot
+  be its justifying claim or future-tense phrasing.
+- Inference economics: dirty-tracked triage/miner (unchanged active
+  observation set ⇒ zero calls), dated miner/triage prompts.
+
+### After fixes (stub inner loop, 2026-12-28)
+
+**27/27 checkpoints** (harness deepened with current-vs-historical
+search, as-of views, no-change-cycle cost), **22 model calls**
+(judge 8, triage 7, miner 7) vs baseline 95 — cost per phase falls
+as the DB grows because verdict caching + dirty tracking make
+no-change cycles free (Day 88: 0 model calls) and new facts only
+pay for pairs/entities they touch. Unit suite 33 → 43 tests.
+
+### Local-agent runs (local model judge/triage/miner + BGE-M3, mini)
+
+- **Attempt 1: 21/27, 59 model calls** (judge 44, triage 7, miner 8).
+  Failures were new architecture findings, not noise: the judge
+  called temporal progression ("billing still reads" → "billing
+  migrated"; resolution → reintroduction) `contradicts`, and
+  contradiction preconditions blocked cleanup forever (days 16/75);
+  a persistently unparseable pair burned one judge call every sweep
+  (days 88/90). Fixes: dated judge prompts, temporal-supersession
+  guard (later state-change supersedes earlier state description;
+  normative keep-claims never auto-superseded), bounded parse-failure
+  retry with 30-day cooldown, contradiction preconditions satisfied
+  when either claim goes inactive, resolution closes all contradicts
+  edges touching the loser, miner never cites removal records as
+  justification, removal-type normalization for dedup.
+- **Attempt 2: 24/27, 55 calls.** Days 75/80/88/90 fixed. New
+  failure: temporal prompt guidance suppressed remove-vs-keep
+  contradiction (day 12), so work went ready on migration alone.
+  Fixes: prompt states opposite recommendations are always
+  `contradicts`; textual normative-dispute block (active keep-claim
+  blocks removal work even without a judge edge); human resolution
+  works for textual disputes.
+- **Attempt 3: 27/27, 55 model calls** (judge 40, triage 7, miner 8;
+  39 embedding texts). Reports:
+  `poc/longitudinal-results/local-2026-12-28{,-attempt2,-attempt3,-attempt4}.md`.
+  local model shut down and verified after every run.
+
+Inference trend (attempt 3): judge calls concentrate on days new
+claims arrive (day 1–16) and fall to zero on no-change cycles
+(day 88) and repeat sweeps (day 90, cache + dirty tracking); triage
+and miner only re-pay for entities whose active observation set
+changed. Cost per new fact falls as the DB grows; cost per
+no-change cycle is zero.
+
+Paraphrase variant (same ground truth, reworded duplicate/stale/
+reintroduction claims), stub inner loop: 27/27, 18–19 calls.
+
+Standing full existing simulation: recorded dated in
+`poc/TESTCODEBASE.md`.

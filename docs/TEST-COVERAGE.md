@@ -1,6 +1,7 @@
 # Test coverage: flows, gaps, and priorities
 
-Research pass 2026-12-25. Method: inventory every
+Research pass 2026-12-25 ("determine if we have any missing
+flows that need to be e2e tested"). Method: inventory every
 agent/user-facing flow in `poc/kg.py`, `poc/miner.py`, and
 `poc/scripts/`, then map each to evidence in the deterministic suite
 (`poc/tests/test_suite.py`, hash embedder + stub judge/miner), the
@@ -8,7 +9,12 @@ seeded demo (`poc/demo.py`, 13 feature checks + judge scorecard), and
 the planted-codebase end-to-end run (`poc/scripts/run-all.py` on the
 mini with BGE-M3 + local model; see `poc/TESTCODEBASE.md`).
 
-**Rule (2026-12-25): full simulation on every change.** Every
+**Rules (2026-12-25 + 2026-12-28): full simulation on every
+change; local-agent testing; always publish.** All testing includes
+the local agents (local model) in the loop — stub runs are inner-loop
+only, never final evidence. When an iteration is done, upload to
+GitHub via the scrubbed public tree and verify remote head. See
+`docs/SIMULATION.md`. Full simulation on every change: Every
 Ceres change (schema, edge vocabulary, sweep/miner/judge logic,
 prompts) requires a full end-to-end simulation before it counts as
 tested — local model in all roles (explorer, sweep judge, triage,
@@ -28,15 +34,15 @@ planted codebase with real embeddings and a real judge model;
 |---|---|---|---|
 | 1 | Structured sync: ready / wait-30 blocked / ramping blocked / permanent→no work | unit + e2e | `TestStructuredSync`; run-all sync step |
 | 2 | Sync idempotence (re-sync 0/0) | unit + e2e | `TestStructuredSync`; e2e re-sync |
-| 3 | Sync state change between runs (rollout completes later; flag becomes permanent) | unit (documents gap) | `TestSyncStateChanges` — **sync does not update existing work**; see G1 |
+| 3 | Sync state change between runs (rollout completes later; flag becomes permanent) | unit + longitudinal | G1 fixed 2026-12-28: sync rewrites preconditions / abandons on permanent; `TestSyncStateChanges`, `test_sync_permanent_abandons_existing_work`, 90-day sim day 40 |
 | 4 | Observation intake with entity links | unit + e2e | `TestIntake`; explorers |
 | 5 | Unlinked observation intake + duplicate hint | unit | `TestObservationDedup.test_unlinked_observation_intake_and_hint` (added this pass) |
-| 6 | Sweep entity-linking of unlinked observations | **none — not implemented** | Designed (DESIGN.md write/read path) but no code proposes `about` links; see G2 |
+| 6 | Sweep entity-linking of unlinked observations | unit + longitudinal | G2 identifier lane implemented 2026-12-28; `test_unlinked_observation_linked_by_identifier`, 90-day sim day 8. Judge-confirmed fuzzy linking still open |
 | 7 | 500-word cap: observation / entity / work | unit | `TestIntake`, `TestSearchAndCaps` (entity+work added this pass) |
 | 8 | Sweep observation dedup merge (canonical = earlier) | unit | `TestObservationDedup.test_sweep_merges_duplicate_observations` (added); e2e merged **zero** duplicates — atomicity gap, see G4 |
 | 9 | Sweep entity dedup `duplicates` + alias resolution | unit | `TestEntityDedup` (added) |
 | 10 | Structured entities never merge | unit | `TestEntityDedup.test_structured_entities_never_merge` (added) |
-| 11 | Alias union view (canonical entity shows alias observations/work) | **none — not implemented** | `query_entity` shows exact-ID rows only; see G3 |
+| 11 | Alias union view (canonical entity shows alias observations/work) | unit | G3 fixed 2026-12-28; `test_alias_union_view` |
 | 12 | Contradiction flagging by sweep judge | e2e + demo | JK-2001 flagged; demo feature checks. No deterministic unit test (stub judge too weak to flag reliably) |
 | 13 | Contradiction blocks work (justified + structured removal) | unit + e2e + demo | `TestPermanentPolicy`; demo checks |
 | 14 | Contradiction resolution: loser invalidated, loser-work abandoned, winner-work unblocked | unit + demo | `TestResolutionPaths`, `TestTemporal`; demo checks |
@@ -56,20 +62,20 @@ planted codebase with real embeddings and a real judge model;
 | 28 | Work dedup never merges different target entities | unit | Regression from this pass (see below); guarded in miner + sweep lanes |
 | 29 | Merge semantics: canonical selection, evidence reattach, precondition carry-over, resurface on abandon | unit | `TestWorkDedup` |
 | 30 | Work lifecycle claim → done with resolution obs; abandon | unit + e2e | `TestLifecycle`; working agent completed JK-2005 |
-| 31 | Claim guards: double-claim, claim blocked work, stale claim expiry | **none — not implemented** | `set_work_status` has no guards; see G5 |
+| 31 | Claim guards: double-claim, claim blocked work, stale claim expiry | unit + longitudinal | G5 fixed 2026-12-28: atomic `claim_work`, 14-day lease, sweep expiry; `test_claim_guards_and_lease_expiry`, 90-day sim days 18/60 |
 | 32 | Hybrid search identifier case (exact first, lookalike demoted, paraphrase surfaces) | unit + demo + e2e | `TestHybridSearch`; demo checks; e2e search step |
 | 33 | Search excludes duplicate work; status surfaced | unit | `TestSearchAndCaps` (added) |
 | 34 | Search over entities + work kinds (not just observations) | e2e only | e2e `legacy_user_id` search; no unit assertion on kind mixing |
 | 35 | Judge parse failure → unrelated + counted | unit | `TestJudgeFailurePaths` (added) |
-| 36 | Judge endpoint down / server fails to start | **none** | local-model judge `start()` raises; sweep propagates. No test; see G6 |
+| 36 | Judge endpoint down / server fails to start | unit (partial) | G6 partial 2026-12-28: per-pair judge errors fail soft, logged, never cached; parse failures not cached (`test_judge_parse_failure_not_cached`). Server-start failure still raises |
 | 37 | Verdict cache: re-sweep makes zero judge calls | unit | `TestJudgeFailurePaths.test_verdict_cache_avoids_second_judge_call` (added) |
 | 38 | Sweep idempotence (second sweep: no decisions) | unit + e2e | `TestSweep.test_sweep_idempotent` |
 | 39 | Explorer search-before-write | e2e only | 02-explore; behavior is prompt/script-level, not library-enforced |
 | 40 | GC/archive rules (stale unlinked, orphan entities, abandoned-work revalidation) | **none — not implemented** | Designed in discussion, not in DESIGN.md as policy, no code; see G7 |
 | 41 | `part_of` entity hierarchy + roll-up queries | descriptive edge only | Assertable/searchable as a free-form descriptive edge (2026-12-25); no roll-up queries or branching code; see G8 |
 | 42 | Entity summaries | deferred post-v1 | Explicitly not built |
-| 43 | Migration of old DB (additive columns, backfill) | **none** | `_migrate` exercised implicitly on fresh DBs only; see G9 |
-| 44 | Mixed embedding models in one DB | **none — invariant assumed** | No check; silent corruption if violated; see G10 |
+| 43 | Migration of old DB (additive columns, backfill, legacy edge types) | unit (edge types) | `test_legacy_edge_type_migration` converts same_as/resolved_by/unblocks/supersedes; column backfill still implicit; see G9 |
+| 44 | Mixed embedding models in one DB | unit | G10 fixed 2026-12-28: open refuses foreign embedding models; `test_embedding_model_mixing_refused` |
 | 45 | Concurrent writers | **none — single-writer assumed** | Documented limit in DATABASE.md |
 | 46 | UI export (`export-ui`, snapshot) | demo + unit | Rendered in demo; snapshot content asserted for descriptive edges |
 | 47 | Descriptive (free-form) edge write/read/search/snapshot | unit | `TestEdgeVocabulary.test_descriptive_edge_write_read_search_snapshot` |
@@ -90,9 +96,19 @@ regression test. This is the different-fields identifier trap applied
 to work items; with a stronger judge it likely would not have fired,
 which is exactly why it needed a deterministic test.
 
-## Prioritized gaps
+## Longitudinal coverage (2026-12-28)
 
-**G1 — Sync does not propagate state changes to existing work (high).**
+`poc/longitudinal_sim.py`: 90 simulated days, one persistent DB,
+evolving codebase, 27 checkpoint assertions (duplicate suppression,
+contradiction resolution, blocked→ready, stale-doc non-resurrection,
+reintroduction fresh work, G1/G5, trap, search validity, as-of,
+no-change inference cost, idempotence, edge census) + per-phase
+inference accounting. Baseline 11/24 → 27/27 stub; local model run
+recorded in `poc/TESTCODEBASE.md`. See `docs/SIMULATION.md`.
+
+## Prioritized gaps (status after 2026-12-28)
+
+**G1 — Sync state propagation. IMPLEMENTED 2026-12-28** (see matrix row 3). Original gap:
 If a ramping flag completes rollout, or a ready flag is declared
 permanent in the registry, re-sync updates the entity but leaves the
 existing work item's preconditions/status untouched. The golden path
@@ -103,8 +119,7 @@ on permanent / writes state-change observations) + e2e test:
 sync ramping → sync complete → sweep → work ready; sync ready →
 sync permanent → work abandoned with reason. Deterministic; stub-friendly.
 
-**G2 — Sweep entity-linking of unlinked observations (high, feature
-missing).** Design promises the sweep proposes `about` links for
+**G2 — Sweep entity-linking. IDENTIFIER LANE IMPLEMENTED 2026-12-28** (judge-confirmed fuzzy linking still open). Original gap: Design promises the sweep proposes `about` links for
 unlinked observations (embedding+BM25 shortlist, judge confirms).
 No code does this: unlinked observations are searchable but invisible
 to entity views, derivation, and mining. *Needed:* implement linking
@@ -113,7 +128,7 @@ sweep links it; derivation/miner then see it). Judge-dependent;
 deterministic version possible with stub judge + identifier keyword
 match.
 
-**G3 — Alias union view (medium).** After `duplicates` merge,
+**G3 — Alias union view. IMPLEMENTED 2026-12-28.** Original gap: After `duplicates` merge,
 `query_entity(canonical)` should show observations/work linked to
 aliases (design: "redirected in views, not rewritten"). Currently
 exact-ID only, so merged history is hidden from the canonical page —
@@ -129,13 +144,13 @@ and an assertion on merge rate; inherently model-dependent, so this
 is a measured-quality test, not a pass/fail unit test. Documented
 rather than implemented here.
 
-**G5 — Claim guards and stale claims (medium).** No protection
+**G5 — Claim guards and stale claims. IMPLEMENTED 2026-12-28.** Original gap: No protection
 against double-claim, claiming blocked work, or a claimer dying
 mid-work. For multi-agent coordination this is core, not polish.
 *Needed:* claim only from `ready`, atomic claim transition, claim
 lease/expiry returning work to `ready`; deterministic tests for each.
 
-**G6 — Judge endpoint failure (medium).** If the local model server
+**G6 — Judge endpoint failure. PARTIAL 2026-12-28** (per-pair fail-soft; start failure still raises). Original gap: If the local model server
 is down or dies mid-sweep, behavior is an unhandled exception partway
 through a sweep — after some edges/decisions already committed.
 *Needed:* decide fail-fast vs partial-sweep-with-log; test with a
@@ -147,15 +162,16 @@ observations, orphan entities, unclaimed proposed work revalidation:
 discussed, not designed in DESIGN.md, not implemented. Needed before
 the graph runs unattended for months; not before.
 
-**G8 — `part_of` hierarchy (low).** Designed edge type, no code, no
-roll-up queries. Needed when work derivation scopes by service/table.
+**G8 — `part_of` hierarchy (low).** Now assertable as a descriptive
+edge; still no roll-up queries and no branching code (by design —
+promotion to core only when derivation scopes by service/table).
 
 **G9 — Old-DB migration test (low, cheap).** Build a DB with the
 original schema (no temporal columns), open with current code, assert
 backfill + queries work. Deterministic; protects the additive-only
 migration contract.
 
-**G10 — Embedding-model mixing guard (low, cheap).** Opening a DB
+**G10 — Embedding-model mixing guard. IMPLEMENTED 2026-12-28.** Original gap: Opening a DB
 whose rows carry a different `embedding_model` than the configured
 embedder should warn/refuse rather than silently corrupt similarity.
 Deterministic test once the guard exists.
@@ -182,6 +198,6 @@ documented scenarios ready to implement.
 4 deterministic tests added (suite 26 → 30, all passing):
 descriptive write/read/search/snapshot, core endpoint validation,
 descriptive-no-behavior, legacy edge-type migration. Demo re-run
-(stub/hash) passes; planted-codebase local-model e2e not re-run for
-this change (edge renames are covered deterministically; judge verdict
+(stub/hash) passes; planted-codebase local model e2e not re-run for this
+change (edge renames are covered deterministically; judge verdict
 vocabulary change is backward-compatible with cached `same_as`).

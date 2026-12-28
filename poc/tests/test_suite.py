@@ -3,8 +3,8 @@
 
 One command:  python3 poc/tests/test_suite.py
 Uses hash embedder + stub judge/miner (deterministic, no local model, no
-model downloads). The local-model end-to-end integration test is
-poc/scripts/run-all.py on the mini. demo.py remains alongside.
+model downloads). The local model end-to-end integration test is
+poc/scripts/run-all.py on a local machine. demo.py remains alongside.
 """
 import json
 import os
@@ -446,19 +446,26 @@ class TestSyncStateChanges(KGTest):
         updated[3].update(rollout_state="complete",
                           rollout_completed="2026-11-01")
         r = kgmod.sync_flags(self.kg, updated, TODAY)
-        # Work already exists from first sync; sync does not recreate or
-        # update its preconditions (documented gap: sweep must flip it
-        # via observation condition, or sync needs an update path).
+        # G1 fixed 2026-12-28: sync propagates state changes to
+        # existing work. Rollout completed 2026-11-01, +30d passed by
+        # TODAY, so the ramping-era blocked work flips ready.
         self.assertEqual(r["work_created"], 0)
-        self.assertEqual(self.work("work:remove-JK-4")["status"], "blocked")
+        self.assertEqual(r["work_updated"], 1)
+        self.assertEqual(self.work("work:remove-JK-4")["status"], "ready")
 
 
 class TestResolutionPaths(KGTest):
-    def test_resolve_without_live_edge_raises(self):
+    def test_resolve_textual_dispute_without_edge(self):
+        # Judge missed the edge; human resolution still works and
+        # invalidates the loser (2026-12-28 local model attempt 2).
         self.kg.observe("obs:a", "remove the flag", author="a")
         self.kg.observe("obs:b", "keep the flag", author="b")
+        r = self.kg.resolve_contradiction("obs:a", "obs:b")
+        self.assertEqual(r["loser"], "obs:b")
         with self.assertRaises(ValueError):
-            self.kg.resolve_contradiction("obs:a", "obs:b")
+            self.kg.resolve_contradiction("obs:a", "obs:b")  # inactive
+        with self.assertRaises(ValueError):
+            self.kg.resolve_contradiction("obs:a", "obs:missing")
 
     def test_winner_work_unblocked_loser_work_abandoned(self):
         self.kg.add_entity("knob:JK-9", "knob", "flag9", "a flag")
@@ -626,7 +633,7 @@ class TestEdgeVocabulary(KGTest):
 
 
 class TestSimFindings20261225(KGTest):
-    """Regressions from the 2026-12-25 full local-model simulation."""
+    """Regressions from the 2026-12-25 full local model simulation."""
 
     def test_not_deprecated_derives_no_removal_work(self):
         self.kg.add_entity("field:orders.legacy_region_code", "field",
@@ -671,7 +678,7 @@ class TestSimFindings20261225(KGTest):
         self.assertEqual(self.work("work:remove-JK-2001")["status"],
                          "blocked")
 
-    def test_local_model_triage_empty_answer_defaults_to_mine(self):
+    def test_local_triage_empty_answer_defaults_to_mine(self):
         triage = miner.LocalModelTriage(lambda prompt, max_tokens=0: None)
         verdict = triage({"id": "knob:X", "name": "x"},
                          [{"text": "something"}])
@@ -681,6 +688,219 @@ class TestSimFindings20261225(KGTest):
         self.assertFalse(triage_no({"id": "knob:X", "name": "x"},
                                    [{"text": "something"}])
                          ["worth_mining"])
+
+
+class TestLongitudinal20261228(KGTest):
+    """Regressions from the 90-day longitudinal simulation
+    (poc/longitudinal_sim.py; baseline 11/24, see TESTCODEBASE.md)."""
+
+    def seed_field(self):
+        self.kg.add_entity("field:user_profile.legacy_user_id", "field",
+                           "user_profile.legacy_user_id", "old id")
+        self.kg.add_entity("service:billing", "service", "billing", "")
+        self.kg.observe(
+            "obs:discover",
+            "legacy_user_id is deprecated; billing still reads it, "
+            "removal must wait until billing has migrated",
+            author="a",
+            about=("field:user_profile.legacy_user_id", "service:billing"),
+            created_at="2027-01-02T12:00:00+00:00")
+
+    def test_claim_guards_and_lease_expiry(self):
+        kgmod.sync_flags(self.kg, FLAGS, TODAY)
+        with self.assertRaises(ValueError):
+            self.kg.claim_work("work:remove-JK-3", "agent-x")  # blocked
+        self.kg.claim_work("work:remove-JK-1", "agent-a",
+                           at="2027-01-01T12:00:00+00:00",
+                           lease_days=14)
+        with self.assertRaises(ValueError):
+            self.kg.claim_work("work:remove-JK-1", "agent-b")
+        kgmod.Sweep(self.kg, kgmod.StubJudge(), today="2027-01-20").run()
+        w = self.work("work:remove-JK-1")
+        self.assertEqual((w["status"], w["claimer"]), ("ready", None))
+
+    def test_sync_permanent_abandons_existing_work(self):
+        kgmod.sync_flags(self.kg, FLAGS, TODAY)
+        self.assertEqual(self.work("work:remove-JK-1")["status"], "ready")
+        updated = [dict(f) for f in FLAGS]
+        updated[0].update(rollout_state="permanent",
+                          rollout_completed=None)
+        r = kgmod.sync_flags(self.kg, updated, TODAY)
+        self.assertEqual(r["work_abandoned"], 1)
+        self.assertEqual(self.work("work:remove-JK-1")["status"],
+                         "abandoned")
+
+    def test_stale_suppressed_reintroduction_fresh_work(self):
+        self.seed_field()
+        kgmod.Sweep(self.kg, kgmod.StubJudge(), today="2027-01-02").run()
+        wid = "work:remove-user_profile.legacy_user_id"
+        self.assertEqual(self.work(wid)["status"], "blocked")
+        self.kg.observe(
+            "obs:migrated",
+            "billing migrated off legacy_user_id; zero readers remain",
+            author="a", about=("field:user_profile.legacy_user_id",
+                               "service:billing"),
+            created_at="2027-01-16T12:00:00+00:00")
+        kgmod.Sweep(self.kg, kgmod.StubJudge(), today="2027-01-16").run()
+        self.assertEqual(self.work(wid)["status"], "ready")
+        self.kg.claim_work(wid, "agent-a",
+                           at="2027-01-17T12:00:00+00:00")
+        self.kg.observe("obs:resolution",
+                        "Removed legacy_user_id; deprecated field no "
+                        "longer exists", author="agent-a",
+                        about=("field:user_profile.legacy_user_id",),
+                        created_at="2027-01-21T12:00:00+00:00")
+        self.kg.set_clock("2027-01-21T12:00:00+00:00")
+        self.kg.set_work_status(wid, "done", claimer="agent-a",
+                                resolution_obs_id="obs:resolution")
+        st = self.kg.entity_state("field:user_profile.legacy_user_id")
+        self.assertEqual(st["state"], "removed")
+        # Stale doc (source predates removal): suppressed, no work.
+        self.kg.observe(
+            "obs:stale", "legacy_user_id is deprecated, remove it once "
+            "billing migrates", author="c",
+            provenance={"source_date": "2027-01-01"},
+            about=("field:user_profile.legacy_user_id",),
+            created_at="2027-01-31T12:00:00+00:00")
+        kgmod.Sweep(self.kg, kgmod.StubJudge(), today="2027-01-31").run()
+        miner.triage(self.kg)
+        props = miner.mine(self.kg, miner.StubMiner(),
+                           judge=kgmod.StubJudge())
+        open_work = [w for w in self.kg.db.execute(
+            "SELECT id FROM work_items WHERE status IN "
+            "('proposed','ready','blocked','claimed')")]
+        self.assertEqual(open_work, [])
+        stale = self.kg.db.execute(
+            "SELECT status FROM observations WHERE id='obs:stale'"
+        ).fetchone()[0]
+        self.assertEqual(stale, "stale")
+        # Genuine reintroduction: fresh generation-2 work.
+        self.kg.observe(
+            "obs:reintro",
+            "legacy_user_id was reintroduced; billing reads again, "
+            "deprecated again, remove after billing migrates",
+            author="a", provenance={"source_date": "2027-03-02"},
+            about=("field:user_profile.legacy_user_id", "service:billing"),
+            created_at="2027-03-02T12:00:00+00:00")
+        kgmod.Sweep(self.kg, kgmod.StubJudge(), today="2027-03-02").run()
+        st = self.kg.entity_state("field:user_profile.legacy_user_id")
+        self.assertEqual((st["state"], st["generation"]), ("present", 2))
+        fresh = self.work(wid + "-g2")
+        self.assertIsNotNone(fresh)
+        self.assertEqual(fresh["status"], "blocked")
+        self.assertEqual(self.work(wid)["status"], "done")
+
+    def test_unlinked_observation_linked_by_identifier(self):
+        self.seed_field()
+        self.kg.observe("obs:unlinked",
+                        "legacy_user_id remains deprecated and billing "
+                        "still reads it", author="c",
+                        created_at="2027-01-09T12:00:00+00:00")
+        kgmod.Sweep(self.kg, kgmod.StubJudge(), today="2027-01-09").run()
+        edges = self.kg.list_edges(type_="about", src_id="obs:unlinked")
+        self.assertEqual([e["dst_id"] for e in edges],
+                         ["field:user_profile.legacy_user_id"])
+
+    def test_trap_field_not_mined(self):
+        self.kg.add_entity("field:orders.legacy_region_code", "field",
+                           "orders.legacy_region_code", "tax region")
+        self.kg.observe(
+            "obs:trap", "legacy_region_code is explicitly not "
+            "deprecated; tax reporting depends on it", author="a",
+            about=("field:orders.legacy_region_code",))
+        tri = {r["entity"]: r["worth_mining"]
+               for r in miner.triage(self.kg)}
+        self.assertFalse(tri["field:orders.legacy_region_code"])
+        self.assertEqual(miner.mine(self.kg, miner.StubMiner()), [])
+
+    def test_dirty_tracking_zero_calls_when_unchanged(self):
+        self.seed_field()
+        calls = {"triage": 0, "miner": 0}
+        base_triage = miner.heuristic_triage
+
+        def counting_triage(entity, obs):
+            calls["triage"] += 1
+            return base_triage(entity, obs)
+        miner.triage(self.kg, counting_triage)
+        miner.mine(self.kg, miner.StubMiner())
+        first = dict(calls)
+        miner.triage(self.kg, counting_triage)
+        props = miner.mine(self.kg, miner.StubMiner())
+        self.assertEqual(calls["triage"], first["triage"])
+        self.assertTrue(all(p.get("skipped") for p in props))
+
+    def test_alias_union_view(self):
+        self.kg.add_entity("field:legacy_user_id", "field",
+                           "legacy_user_id", "old id")
+        self.kg.add_entity("field:legacyUserId", "field",
+                           "legacyUserId", "alias")
+        self.kg.db.execute("UPDATE entities SET canonical_id="
+                           "'field:legacy_user_id' "
+                           "WHERE id='field:legacyUserId'")
+        self.kg.db.commit()
+        self.kg.observe("obs:alias", "legacyUserId is deprecated",
+                        author="a", about=("field:legacyUserId",))
+        q = self.kg.query_entity("field:legacy_user_id")
+        self.assertEqual([o["id"] for o in q["observations"]],
+                         ["obs:alias"])
+
+    def test_embedding_model_mixing_refused(self):
+        self.kg.observe("obs:a", "something", author="a")
+        other = kgmod.HashEmbedder()
+        other.name = "some-other-model"
+        with self.assertRaises(ValueError):
+            kgmod.KG(os.path.join(self.tmp, "t.db"), other)
+
+    def test_judge_parse_failure_not_cached(self):
+        class GarbageJudge(kgmod.StubJudge):
+            name = "garbage"
+
+            def classify(self, a, b, kind="observation"):
+                self.calls += 1
+                return {"verdict": "unrelated", "confidence": 0.0,
+                        "reason": "parse failure", "raw": "???",
+                        "latency_s": 0.0, "parse_failure": True}
+        self.kg.observe("obs:a", "field x deprecated still read by "
+                        "reporting nightly", author="a")
+        self.kg.observe("obs:b", "field x deprecated still read by "
+                        "reporting nightly export", author="b")
+        judge = GarbageJudge()
+        kgmod.Sweep(self.kg, judge, today=TODAY).run()
+        calls1 = judge.calls
+        kgmod.Sweep(self.kg, judge, today=TODAY).run()
+        self.assertGreater(judge.calls, calls1)  # retried once
+        calls2 = judge.calls
+        kgmod.Sweep(self.kg, judge, today=TODAY).run()
+        # Bounded: after 2 attempts the pair cools down instead of
+        # burning a judge call every sweep forever.
+        self.assertEqual(judge.calls, calls2)
+
+    def test_temporal_supersession_not_contradiction(self):
+        class ContradictsJudge(kgmod.StubJudge):
+            name = "contradicts-all"
+
+            def classify(self, a, b, kind="observation"):
+                self.calls += 1
+                return {"verdict": "contradicts", "confidence": 0.9,
+                        "reason": "x", "raw": "{}", "latency_s": 0.0,
+                        "parse_failure": False}
+        self.seed_field()
+        self.kg.observe(
+            "obs:migrated2",
+            "billing migrated off legacy_user_id; zero readers remain",
+            author="a", about=("field:user_profile.legacy_user_id",),
+            created_at="2027-01-16T12:00:00+00:00")
+        kgmod.Sweep(self.kg, ContradictsJudge(), floor=0.0,
+                    today="2027-01-16").run()
+        st = self.kg.db.execute(
+            "SELECT status FROM observations WHERE id='obs:discover'"
+        ).fetchone()[0]
+        self.assertEqual(st, "superseded")
+        live = self.kg.db.execute(
+            "SELECT COUNT(*) FROM edges WHERE type='contradicts' "
+            "AND valid_until IS NULL").fetchone()[0]
+        self.assertEqual(live, 0)
+
 
 
 if __name__ == "__main__":

@@ -4,17 +4,18 @@ Tier 1 — triage ("dumb models flip a bit"): a cheap classifier pass
 over every entity with live observations, setting a boolean
 ``worth_mining`` bit (stored in entity attrs + logged). Cheap,
 high-recall, false positives allowed. Default classifier is keyword
-heuristics; a a local model boolean classifier can be plugged in.
+heuristics; a local model boolean classifier can be plugged in.
 
 Tier 2 — miner: a stronger agent reads only the flagged entities
 with their full live observation set and proposes concrete work
 items with justification edges and preconditions. Proposals only:
 the miner never auto-creates ready work from the fuzzy lane; the
 sweep evaluates preconditions and humans/agents claim. In the PoC
-the miner is a local model with a rich prompt; in production a small/cheap remote model
+the miner is local model with a rich prompt; at work a small/cheap remote
 model plugs into the same interface (``propose(entity, observations)
 -> [proposal]``).
 """
+import hashlib
 import json
 import re
 
@@ -23,10 +24,25 @@ SIGNALS = ["deprecat", "dead code", "unused", "duplicat", "remove",
            "no longer", "obsolete", "copied"]
 
 
+def _non_negated_deprecated(text):
+    mentions = [m.start() for m in re.finditer(r"deprecat", text)]
+    return any(not re.search(
+        r"\b(not|never|isn't|isnt|aren't|no)\b[^.]{0,30}$",
+        text[max(0, i - 40):i]) for i in mentions)
+
+
 def heuristic_triage(entity, observations):
-    """Cheap bit-flip: any maintenance signal in live observations."""
+    """Cheap bit-flip: any maintenance signal in live observations.
+    Negated deprecation ("explicitly not deprecated") is not a signal:
+    the trap field must not be flagged for mining on that alone."""
     text = " ".join(o["text"].lower() for o in observations)
     hits = [s for s in SIGNALS if s in text]
+    if "deprecat" in hits and not _non_negated_deprecated(text):
+        hits.remove("deprecat")
+        # "legacy_*" in an identifier is not itself a maintenance
+        # signal when the claim explicitly says not deprecated.
+        if "legacy" in hits:
+            hits.remove("legacy")
     # A live contradiction is always worth a stronger look.
     return {"worth_mining": bool(hits), "signals": hits,
             "classifier": "keyword-heuristic"}
@@ -34,16 +50,21 @@ def heuristic_triage(entity, observations):
 
 class LocalModelTriage:
     """Dumb-model bit flip: one boolean question per entity."""
-    name = "local-model-bitflip"
+    name = "local-bitflip"
 
     def __init__(self, ask):
         self.ask = ask  # callable(prompt)->str
 
     def __call__(self, entity, observations):
-        obs = "\n".join(f"- {o['text']}" for o in observations)
+        obs = "\n".join(
+            f"- [{(o.get('created_at') or '')[:10]}] {o['text']}"
+            for o in observations)
         raw = self.ask(
             "Does this entity likely need maintenance work (removal, "
-            "migration, cleanup, deduplication)? Answer ONLY yes or no.\n"
+            "migration, cleanup, deduplication)? Observations are "
+            "dated; ignore claims superseded by later ones, and "
+            "'not deprecated' / 'already removed' means no work. "
+            "Answer ONLY yes or no.\n"
             f"Entity: {entity['id']} {entity['name']}\nObservations:\n{obs}",
             # Reasoning models spend tokens before answering; 10 was
             # too few and content came back empty (2026-12-25 sim).
@@ -55,8 +76,17 @@ class LocalModelTriage:
                 "signals": [], "classifier": self.name, "raw": raw[:50]}
 
 
+def _obs_hash(obs):
+    return hashlib.sha256(
+        "|".join(sorted(o["id"] for o in obs)).encode()).hexdigest()[:16]
+
+
 def triage(kg, classifier=heuristic_triage):
-    """Flip the worth_mining bit on every entity with live observations."""
+    """Flip the worth_mining bit on entities with live observations.
+    Dirty tracking: an entity whose active observation set is
+    unchanged since its last triage reuses the verdict with zero
+    inference — no-change days should cost ~nothing (90-day sim
+    economics). Removed entities are never worth mining."""
     results = []
     for e in kg.db.execute(
             "SELECT * FROM entities WHERE canonical_id IS NULL").fetchall():
@@ -64,10 +94,21 @@ def triage(kg, classifier=heuristic_triage):
                if o["status"] == "active"]
         if not obs:
             continue
-        verdict = classifier(dict(e), obs)
+        attrs0 = json.loads(e["attrs"] or "{}")
+        h = _obs_hash(obs)
+        if attrs0.get("lifecycle_state") == "removed":
+            verdict = {"worth_mining": False, "signals": [],
+                       "classifier": "lifecycle:removed"}
+        elif attrs0.get("triage_obs_hash") == h and "triage" in attrs0:
+            results.append({"entity": e["id"], **attrs0["triage"],
+                            "observations": len(obs), "cached": True})
+            continue
+        else:
+            verdict = classifier(dict(e), obs)
         attrs = json.loads(e["attrs"] or "{}")
         attrs["worth_mining"] = verdict["worth_mining"]
         attrs["triage"] = verdict
+        attrs["triage_obs_hash"] = h
         kg.db.execute("UPDATE entities SET attrs=? WHERE id=?",
                       (json.dumps(attrs), e["id"]))
         kg.db.commit()
@@ -84,7 +125,9 @@ class StubMiner:
     def propose(self, entity, observations):
         text = " ".join(o["text"].lower() for o in observations)
         out = []
-        if "deprecat" in text:
+        if (entity.get("kind") == "field"
+                and _non_negated_deprecated(text)
+                and "no longer exists" not in text):
             out.append({"type": "field-removal",
                         "title": f"Remove deprecated {entity['name']}",
                         "description": "Miner proposal from deprecated-field observations.",
@@ -104,20 +147,26 @@ class StubMiner:
 
 
 class LocalModelMiner:
-    """Stronger-agent miner (PoC: a local model, rich prompt, full context).
-    In production, swap `ask` for a small/cheap remote model behind this interface."""
-    name = "local-model-miner"
+    """Stronger-agent miner (PoC: local model, rich prompt, full context).
+    At work, swap `ask` for a small/cheap remote model behind this interface."""
+    name = "local-miner"
 
     def __init__(self, ask):
         self.ask = ask
 
     def propose(self, entity, observations):
-        obs = "\n".join(f"- [{o['id']}] {o['text']}" for o in observations)
+        obs = "\n".join(
+            f"- [{o['id']} @ {(o.get('created_at') or '')[:10]}] "
+            f"{o['text']}" for o in observations)
         raw = self.ask(
             "You are a maintenance miner for a knowledge graph. Below is "
             "one entity and all live observations about it. Propose "
             "concrete maintenance work items ONLY if the observations "
-            "support them. Respect contradictions: if observations "
+            "support them. Observations are dated: later claims "
+            "supersede earlier ones; never propose removing something "
+            "a later observation says was already removed, and never "
+            "propose work from 'not deprecated' claims. Respect "
+            "contradictions: if observations "
             "disagree about removing something, propose the work as "
             "blocked and say why. Reply with ONLY a JSON array (possibly "
             "empty), each item: {\"type\": \"flag-removal|field-removal|"
@@ -159,9 +208,28 @@ def mine(kg, miner, judge=None):
                if o["status"] == "active"]
         if not obs:
             continue
+        # Dirty tracking: unchanged active set + unchanged open work
+        # => zero miner inference this cycle.
+        open_sig = "|".join(sorted(
+            f"{r[0]}:{r[1]}" for r in kg.db.execute(
+                "SELECT id,status FROM work_items WHERE entity_id=? "
+                "AND status IN ('proposed','ready','blocked','claimed')",
+                (e["id"],))))
+        mine_hash = hashlib.sha256(
+            (_obs_hash(obs) + "|" + open_sig).encode()).hexdigest()[:16]
+        if attrs.get("mined_hash") == mine_hash:
+            proposals.append({"entity": e["id"],
+                              "action": "skipped_unchanged",
+                              "skipped": "unchanged since last mine"})
+            continue
+        attrs["mined_hash"] = mine_hash
+        kg.db.execute("UPDATE entities SET attrs=? WHERE id=?",
+                      (json.dumps(attrs), e["id"]))
+        kg.db.commit()
+        gen = int(attrs.get("generation", 1))
         for p in miner.propose(dict(e), obs):
             slug = re.sub(r"[^a-z0-9]+", "-", p["title"].lower()).strip("-")[:60]
-            wid = f"work:mined-{slug}"
+            wid = f"work:mined-{slug}" + (f"-g{gen}" if gen > 1 else "")
             pre, status = [], "proposed"
             if p.get("blocked_reason"):
                 pre = [{"kind": "observation_condition",
@@ -178,11 +246,17 @@ def mine(kg, miner, judge=None):
                                   "action": "already_exists",
                                   "skipped": "already exists"})
                 continue
+            # A removal record never justifies new removal work
+            # (local model miner cited the day-20 resolution for the
+            # day-60 reintroduction work).
+            justified = tuple(o["id"] for o in obs
+                              if "no longer exists" not in
+                              o["text"].lower())
             res = kg.propose_work_deduped(
                 wid, p.get("type", "cleanup"), p["title"],
                 entity_id=e["id"], created_by=f"miner:{miner.name}",
                 preconditions=pre, status=status,
-                justified_by=tuple(o["id"] for o in obs),
+                justified_by=justified,
                 description=p.get("description", ""), judge=judge)
             proposals.append({"entity": e["id"],
                               "blocked_reason": p.get("blocked_reason"),

@@ -39,7 +39,7 @@ from datetime import datetime, timedelta, timezone
 
 DEFAULT_MODEL = "BAAI/bge-m3"  # chosen 2026-12-24: 8192-token window covers 500-word cap
 
-# Design decision: 500-word cap on ALL free-form text that
+# Design decision (2026-12-24): 500-word cap on ALL free-form text that
 # gets embedded — observation text, entity name+description, work-item
 # title+description. ~500 words ≈ 670 tokens, so the embedding model must
 # natively cover that window (no silent truncation, ever: reject at write).
@@ -136,6 +136,7 @@ Classify their relationship. Definitions:
 - duplicate: they assert the same fact / call for the same change, same target, same conditions, just worded differently.
 - contradicts: they are about the same target but assert incompatible facts or opposite recommendations (e.g. remove X vs keep X).
 - related: same topic/target area but different facts; neither duplicates nor contradicts.
+Records may carry [observed DATE] prefixes. A later state change (migrated, removed, reintroduced, zero readers) superseding an earlier state description is "related", NOT "contradicts": the world changed. Opposite recommendations (remove X vs keep X / do not remove X) are ALWAYS "contradicts", whatever the dates.
 - unrelated: different topics.
 
 Record A: {a}
@@ -227,11 +228,11 @@ class LocalModelJudge:
     def close(self):
         pass
 
-    def _ask(self, prompt: str) -> str:
+    def _ask(self, prompt: str, max_tokens: int = 400) -> str:
         body = json.dumps({
             "model": self.model,
             "messages": [{"role": "user", "content": prompt}],
-            "max_tokens": 400,
+            "max_tokens": max_tokens,
         }).encode()
         headers = {"Content-Type": "application/json"}
         key = os.environ.get("CERES_LLM_API_KEY")
@@ -268,7 +269,7 @@ class LocalModelJudge:
 
 class StubJudge:
     """Deterministic lexical stub with the real interface. Fallback only —
-    used if no LLM endpoint is available; results with it prove plumbing, not
+    used if local model is unavailable; results with it prove plumbing, not
     judge quality."""
 
     name = "stub (lexical, fallback)"
@@ -345,7 +346,8 @@ CREATE TABLE IF NOT EXISTS edges(
 CREATE TABLE IF NOT EXISTS judge_cache(
   pair_hash TEXT PRIMARY KEY, kind TEXT, a_id TEXT, b_id TEXT,
   verdict TEXT, confidence REAL, judge TEXT, raw TEXT,
-  latency_s REAL, created_at TEXT);
+  latency_s REAL, created_at TEXT,
+  attempts INTEGER DEFAULT 1, last_attempt TEXT);
 CREATE TABLE IF NOT EXISTS sweep_log(
   id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT, ts TEXT,
   action TEXT, detail TEXT);
@@ -391,13 +393,42 @@ def normalize_edge_type(type_):
 
 
 class KG:
-    def __init__(self, db_path: str, embedder: Embedder):
+    def __init__(self, db_path: str, embedder: Embedder, now=None):
+        """now: optional simulated clock (ISO string or callable -> ISO
+        string). Longitudinal simulations inject it so work/edge/entity
+        timestamps live in simulated time, not wall-clock time
+        (2026-12-28 90-day sim audit). Default: wall clock."""
         self.db = sqlite3.connect(db_path)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
         self._migrate()
         self.embedder = embedder
+        self._clock = now
         self.fts5 = self._init_fts()
+        # Embedding-model mixing guard (G10): silently mixing vectors
+        # from two models corrupts every similarity downstream.
+        models = {r[0] for r in self.db.execute(
+            "SELECT DISTINCT embedding_model FROM observations "
+            "WHERE embedding_model IS NOT NULL")}
+        models |= {r[0] for r in self.db.execute(
+            "SELECT DISTINCT embedding_model FROM entities "
+            "WHERE embedding_model IS NOT NULL")}
+        foreign = models - {embedder.name}
+        if foreign:
+            raise ValueError(
+                f"DB contains embeddings from {sorted(foreign)}, "
+                f"configured embedder is {embedder.name!r}; refusing "
+                "to mix embedding models in one graph")
+
+    def set_clock(self, ts):
+        """Pin the simulated clock (ISO string) or clear with None."""
+        self._clock = ts
+
+    def now(self) -> str:
+        c = self._clock
+        if c is None:
+            return now_iso()
+        return c() if callable(c) else c
 
     def _migrate(self):
         """Additive migrations so older PoC DBs keep working. Temporal
@@ -409,7 +440,9 @@ class KG:
         adds = [("edges", "valid_from"), ("edges", "valid_until"),
                 ("observations", "valid_from"), ("observations", "valid_until"),
                 ("work_items", "embedding"), ("work_items", "embedding_model"),
-                ("work_items", "canonical_id")]
+                ("work_items", "canonical_id"),
+                ("work_items", "claimed_at"),
+                ("work_items", "claim_expires_at")]
         for t, c in adds:
             if c not in cols[t]:
                 typ = "BLOB" if c == "embedding" else "TEXT"
@@ -504,12 +537,28 @@ class KG:
                 f"core edge '{type_}' requires endpoints "
                 f"{sorted(CORE_EDGES[type_])}, got {(src_kind, dst_kind)}; "
                 "use a descriptive type name for other relationships")
+        # Reopen a closed edge of the same type/endpoints as a new
+        # validity interval (longitudinal: relationships recur across
+        # epochs; UNIQUE would otherwise silently swallow reassertion).
+        closed = self.db.execute(
+            "SELECT id FROM edges WHERE src_kind=? AND src_id=? "
+            "AND dst_kind=? AND dst_id=? AND type=? "
+            "AND valid_until IS NOT NULL",
+            (src_kind, src_id, dst_kind, dst_id, type_)).fetchone()
+        if closed:
+            self.db.execute(
+                "UPDATE edges SET valid_until=NULL, valid_from=?, "
+                "asserted_by=?, confidence=?, evidence=? WHERE id=?",
+                (valid_from or self.now(), asserted_by, confidence,
+                 json.dumps(evidence or {}), closed["id"]))
+            self.db.commit()
+            return True
         cur = self.db.execute(
             "INSERT OR IGNORE INTO edges(src_kind,src_id,dst_kind,dst_id,type,"
             "asserted_by,confidence,evidence,created_at,valid_from) "
             "VALUES(?,?,?,?,?,?,?,?,?,?)",
             (src_kind, src_id, dst_kind, dst_id, type_, asserted_by, confidence,
-             json.dumps(evidence or {}), now_iso(), valid_from or now_iso()))
+             json.dumps(evidence or {}), self.now(), valid_from or self.now()))
         self.db.commit()
         return cur.rowcount > 0
 
@@ -537,24 +586,103 @@ class KG:
         check_word_cap(f"{name} {description}", f"entity {id} name+description")
         text = f"{kind}: {name}. {description}".strip()
         emb = self._embed(text)
-        row = self.db.execute("SELECT id FROM entities WHERE id=?", (id,)).fetchone()
+        row = self.db.execute("SELECT id,attrs FROM entities WHERE id=?",
+                              (id,)).fetchone()
         if row and not upsert:
             return id
         if row:
+            # Upsert must not erase lifecycle/triage state the caller
+            # doesn't know about (sync overwriting generation/removed
+            # would resurrect tombstoned entities).
+            merged = {}
+            try:
+                merged = json.loads(row["attrs"] or "{}")
+            except (ValueError, TypeError):
+                pass
+            merged.update(attrs or {})
             self.db.execute(
                 "UPDATE entities SET kind=?,name=?,description=?,attrs=?,"
                 "embedding=?,embedding_model=?,source=?,updated_at=? WHERE id=?",
-                (kind, name, description, json.dumps(attrs or {}), emb,
-                 self.embedder.name, source, now_iso(), id))
+                (kind, name, description, json.dumps(merged), emb,
+                 self.embedder.name, source, self.now(), id))
         else:
             self.db.execute(
                 "INSERT INTO entities(id,kind,name,description,canonical_id,attrs,"
                 "embedding,embedding_model,source,created_at,updated_at) "
                 "VALUES(?,?,?,?,NULL,?,?,?,?,?,?)",
                 (id, kind, name, description, json.dumps(attrs or {}), emb,
-                 self.embedder.name, source, now_iso(), now_iso()))
+                 self.embedder.name, source, self.now(), self.now()))
         self.db.commit()
         return id
+
+    # -- entity lifecycle (epochs) ----------------------------------------
+    # Longitudinal identity: an entity can be removed (tombstoned) and
+    # later reintroduced as a new generation. Work identity and claim
+    # validity are per-generation; without this, stale evidence
+    # resurrects done work and genuine recurrence is suppressed as a
+    # duplicate (90-day sim, 2026-12-28).
+    def entity_attrs(self, entity_id) -> dict:
+        r = self.db.execute("SELECT attrs FROM entities WHERE id=?",
+                            (entity_id,)).fetchone()
+        if not r:
+            return {}
+        try:
+            return json.loads(r["attrs"] or "{}")
+        except (ValueError, TypeError):
+            return {}
+
+    def _set_entity_attrs(self, entity_id, **kw):
+        attrs = self.entity_attrs(entity_id)
+        attrs.update(kw)
+        self.db.execute("UPDATE entities SET attrs=?,updated_at=? "
+                        "WHERE id=?",
+                        (json.dumps(attrs), self.now(), entity_id))
+        self.db.commit()
+        return attrs
+
+    def entity_state(self, entity_id) -> dict:
+        attrs = self.entity_attrs(entity_id)
+        return {"state": attrs.get("lifecycle_state", "present"),
+                "generation": int(attrs.get("generation", 1)),
+                "removed_at": attrs.get("removed_at"),
+                "reintroduced_at": attrs.get("reintroduced_at")}
+
+    def mark_entity_removed(self, entity_id, at=None,
+                            resolution_obs_id=None) -> dict:
+        """Tombstone an entity: current claims about it close their
+        validity (historical, not deleted); the resolution observation
+        itself stays active as the record of removal."""
+        at = at or self.now()
+        st = self.entity_state(entity_id)
+        closed = []
+        for o in self.db.execute(
+                "SELECT o.id FROM observations o JOIN edges e "
+                "ON e.src_kind='observation' AND e.src_id=o.id "
+                "AND e.type='about' AND e.dst_id=? "
+                "WHERE o.status='active'", (entity_id,)).fetchall():
+            if o["id"] == resolution_obs_id:
+                continue
+            self.db.execute(
+                "UPDATE observations SET status='superseded', "
+                "valid_until=? WHERE id=?", (at, o["id"]))
+            closed.append(o["id"])
+        self._set_entity_attrs(entity_id, lifecycle_state="removed",
+                               removed_at=at, worth_mining=False)
+        self.db.commit()
+        return {"entity": entity_id, "generation": st["generation"],
+                "removed_at": at, "claims_closed": closed}
+
+    def mark_entity_reintroduced(self, entity_id, at=None,
+                                 evidence_obs_id=None) -> dict:
+        at = at or self.now()
+        st = self.entity_state(entity_id)
+        gen = st["generation"] + 1 if st["state"] == "removed" \
+            else st["generation"]
+        self._set_entity_attrs(entity_id, lifecycle_state="present",
+                               generation=gen, reintroduced_at=at,
+                               removed_at=None)
+        return {"entity": entity_id, "generation": gen,
+                "reintroduced_at": at, "evidence": evidence_obs_id}
 
     # -- observations ------------------------------------------------------
     def observe(self, id, text, author, author_kind="agent", provenance=None,
@@ -581,12 +709,12 @@ class KG:
             "provenance,embedding,embedding_model,canonical_id,status,created_at,"
             "valid_from) VALUES(?,?,?,?,?,?,?,NULL,'active',?,?)",
             (id, text, author, author_kind, json.dumps(provenance or {}),
-             vec_to_blob(emb_vec), self.embedder.name, created_at or now_iso(),
-             created_at or now_iso()))
+             vec_to_blob(emb_vec), self.embedder.name, created_at or self.now(),
+             created_at or self.now()))
         self.db.commit()
         for ent in about:
             self.add_edge("observation", id, "entity", ent, "about", author,
-                          valid_from=created_at or now_iso())
+                          valid_from=created_at or self.now())
         return {"id": id, "hint": hint}
 
     # -- work items --------------------------------------------------------
@@ -604,7 +732,7 @@ class KG:
             "VALUES(?,?,?,?,?,NULL,?,?,?,?,?,?,?,?)",
             (id, type_, title, description, status,
              json.dumps(preconditions or []),
-             entity_id, created_by, None, now_iso(), now_iso(),
+             entity_id, created_by, None, self.now(), self.now(),
              self._embed(f"{title}. {description}".strip()), self.embedder.name))
         self.db.commit()
         if entity_id:
@@ -613,14 +741,54 @@ class KG:
             self.add_edge("observation", obs, "work_item", id, "justifies", created_by)
         return id
 
+    def claim_work(self, id, claimer, at=None, lease_days=14) -> dict:
+        """Atomic claim: only from ready, one claimer, with a lease.
+        Double-claim and claiming blocked/proposed/done work raise
+        (G5; 90-day sim day 18). Sweep expires stale leases."""
+        at = at or self.now()
+        expires = (datetime.fromisoformat(at.replace("Z", "+00:00"))
+                   + timedelta(days=lease_days)).isoformat(
+                       timespec="seconds")
+        cur = self.db.execute(
+            "UPDATE work_items SET status='claimed', claimer=?, "
+            "claimed_at=?, claim_expires_at=?, updated_at=? "
+            "WHERE id=? AND status='ready'",
+            (claimer, at, expires, at, id))
+        self.db.commit()
+        if cur.rowcount == 0:
+            r = self.db.execute(
+                "SELECT status,claimer FROM work_items WHERE id=?",
+                (id,)).fetchone()
+            raise ValueError(
+                f"cannot claim {id}: status="
+                f"{r['status'] if r else 'missing'} "
+                f"claimer={r['claimer'] if r else None}")
+        return {"work_item": id, "claimer": claimer, "claimed_at": at,
+                "claim_expires_at": expires}
+
     def set_work_status(self, id, status, claimer=None, resolution_obs_id=None):
+        if status == "claimed":
+            # Route through the guarded claim path; legacy callers get
+            # the same protection as claim_work callers.
+            return self.claim_work(id, claimer or "agent")
+        prev = self.db.execute(
+            "SELECT type,entity_id,status FROM work_items WHERE id=?",
+            (id,)).fetchone()
         self.db.execute(
             "UPDATE work_items SET status=?, claimer=COALESCE(?,claimer), "
             "resolution_obs_id=COALESCE(?,resolution_obs_id), updated_at=? WHERE id=?",
-            (status, claimer, resolution_obs_id, now_iso(), id))
+            (status, claimer, resolution_obs_id, self.now(), id))
         self.db.commit()
         if status == "abandoned":
             self._resurface_duplicates(id)
+        if (status == "done" and prev and prev["entity_id"]
+                and (prev["type"] or "").endswith("removal")):
+            # Completion tombstone: the target no longer exists, so
+            # its current claims close and stale rediscovery has a
+            # state to be checked against.
+            self.mark_entity_removed(
+                self.canonical_entity_id(prev["entity_id"]),
+                at=self.now(), resolution_obs_id=resolution_obs_id)
 
     def _resurface_duplicates(self, canonical_id):
         """If a canonical work item is abandoned, duplicates merged into
@@ -632,11 +800,11 @@ class KG:
                 "AND status='duplicate'", (canonical_id,)).fetchall():
             self.db.execute(
                 "UPDATE work_items SET status='proposed', canonical_id=NULL, "
-                "updated_at=? WHERE id=?", (now_iso(), r["id"]))
+                "updated_at=? WHERE id=?", (self.now(), r["id"]))
             self.db.execute(
                 "UPDATE edges SET valid_until=? WHERE type='duplicates' "
                 "AND src_kind='work_item' AND src_id=? AND dst_id=? "
-                "AND valid_until IS NULL", (now_iso(), r["id"], canonical_id))
+                "AND valid_until IS NULL", (self.now(), r["id"], canonical_id))
         self.db.commit()
 
     # -- work-item dedup ---------------------------------------------------
@@ -673,8 +841,8 @@ class KG:
         # A miner that calls flag/field removal "cleanup" still means
         # removal; normalize from target kind + title verb so the exact
         # identity key can fire deterministically.
-        if t == "cleanup" and re.search(r"\b(remove|delete|drop)\b",
-                                        title.lower()):
+        if t not in ("flag-removal", "field-removal") and re.search(
+                r"\b(remove|delete|drop)\b", title.lower()):
             if entity_kind == "knob":
                 t = "flag-removal"
             elif entity_kind == "field":
@@ -750,10 +918,10 @@ class KG:
             status = "blocked"
         self.db.execute(
             "UPDATE work_items SET preconditions=?, status=?, updated_at=? "
-            "WHERE id=?", (json.dumps(cpre), status, now_iso(), canonical_id))
+            "WHERE id=?", (json.dumps(cpre), status, self.now(), canonical_id))
         self.db.execute(
             "UPDATE work_items SET status='duplicate', canonical_id=?, "
-            "updated_at=? WHERE id=?", (canonical_id, now_iso(), loser_id))
+            "updated_at=? WHERE id=?", (canonical_id, self.now(), loser_id))
         self.db.commit()
         self.add_edge("work_item", loser_id, "work_item", canonical_id,
                       "duplicates", asserted_by, confidence,
@@ -781,6 +949,19 @@ class KG:
         entity_id = self.canonical_entity_id(entity_id) if entity_id else None
         type_ = self.normalize_work_type(
             type_, self._entity_kind(entity_id), title)
+        # Tombstone suppression: removal work for a removed entity is
+        # stale rediscovery unless justified by post-removal evidence
+        # of reintroduction (which flips lifecycle state first, in the
+        # sweep). Done work is a tombstone, not an absence of work.
+        if entity_id and type_.endswith("removal"):
+            st = self.entity_state(entity_id)
+            if st["state"] == "removed":
+                return {"action": "suppressed_tombstone",
+                        "work_item": None, "proposed_id": id,
+                        "title": title,
+                        "skipped": f"{entity_id} removed at "
+                                   f"{st['removed_at']} "
+                                   f"(generation {st['generation']})"}
         exact = self.find_exact_work_duplicate(type_, entity_id, title,
                                                exclude_id=id)
         if exact:
@@ -798,7 +979,7 @@ class KG:
                 self.db.execute(
                     "UPDATE work_items SET preconditions=?, status=?, "
                     "updated_at=? WHERE id=?",
-                    (json.dumps(cpre), st, now_iso(), exact["id"]))
+                    (json.dumps(cpre), st, self.now(), exact["id"]))
                 self.db.commit()
             return {"action": "merged_exact", "work_item": exact["id"],
                     "proposed_id": id, "title": title,
@@ -853,7 +1034,7 @@ class KG:
                     self.db.execute(
                         "UPDATE work_items SET preconditions=?, "
                         "status='blocked', updated_at=? WHERE id=?",
-                        (json.dumps(pre), now_iso(), id))
+                        (json.dumps(pre), self.now(), id))
                     self.db.commit()
                 self.add_edge("work_item", id, "work_item", w["id"],
                               "depends_on", created_by, v["confidence"],
@@ -874,14 +1055,24 @@ class KG:
         """Observations about an entity. With as_of (ISO date/datetime),
         returns what was believed then: asserted on/before as_of and not
         yet invalidated (valid_until is null or after as_of)."""
+        # Alias union (G3): canonical view includes observations
+        # attached to duplicate aliases of this entity.
+        canon = self.canonical_entity_id(entity_id)
+        ids = [canon] + [r[0] for r in self.db.execute(
+            "SELECT id FROM entities WHERE canonical_id=?", (canon,))]
+        ph = ",".join("?" * len(ids))
         rows = self.db.execute(
             "SELECT o.id,o.text,o.author,o.status,o.created_at,o.valid_from,"
             "o.valid_until,o.canonical_id FROM observations o "
             "JOIN edges e ON e.src_kind='observation' AND e.src_id=o.id "
-            "AND e.type='about' AND e.dst_kind='entity' AND e.dst_id=? "
-            "ORDER BY o.created_at", (entity_id,)).fetchall()
-        out = []
+            "AND e.type='about' AND e.dst_kind='entity' "
+            f"AND e.dst_id IN ({ph}) "
+            "ORDER BY o.created_at", ids).fetchall()
+        out, seen = [], set()
         for r in rows:
+            if r["id"] in seen:
+                continue
+            seen.add(r["id"])
             d = dict(r)
             if as_of:
                 vf = (d["valid_from"] or d["created_at"] or "")[:len(as_of)]
@@ -896,9 +1087,13 @@ class KG:
         ent = self.db.execute("SELECT * FROM entities WHERE id=?", (entity_id,)).fetchone()
         if not ent:
             return {"error": f"no entity {entity_id}"}
+        canon = self.canonical_entity_id(entity_id)
+        ids = [canon] + [r[0] for r in self.db.execute(
+            "SELECT id FROM entities WHERE canonical_id=?", (canon,))]
+        ph = ",".join("?" * len(ids))
         work = self.db.execute(
             "SELECT id,type,title,status,claimer,canonical_id FROM work_items "
-            "WHERE entity_id=? AND status!='duplicate'", (entity_id,)).fetchall()
+            f"WHERE entity_id IN ({ph}) AND status!='duplicate'", ids).fetchall()
         contradictions = [dict(r) for r in self.db.execute(
             "SELECT src_id,dst_id,valid_from,valid_until FROM edges "
             "WHERE type='contradicts' AND (src_id IN (SELECT src_id FROM edges "
@@ -920,25 +1115,46 @@ class KG:
         justified by the loser is abandoned with a reason edge from the
         winner; work justified by the winner that was blocked on this
         contradiction has that precondition lifted."""
-        at = at or now_iso()
+        at = at or self.now()
         edge = self.db.execute(
             "SELECT id FROM edges WHERE type='contradicts' AND valid_until IS NULL "
             "AND ((src_id=? AND dst_id=?) OR (src_id=? AND dst_id=?))",
             (winner_id, loser_id, loser_id, winner_id)).fetchone()
         if not edge:
-            raise ValueError(f"no live contradicts edge between {winner_id} and {loser_id}")
+            # Textual dispute: judge missed the contradiction (bundled
+            # claims / prompt variance) but a human resolution still
+            # needs a path. Allow when both observations exist and the
+            # loser is active; record resolution without an edge.
+            loser = self.db.execute(
+                "SELECT status FROM observations WHERE id=?",
+                (loser_id,)).fetchone()
+            winner = self.db.execute(
+                "SELECT status FROM observations WHERE id=?",
+                (winner_id,)).fetchone()
+            if not loser or not winner or loser[0] != "active":
+                raise ValueError(
+                    f"no live contradicts edge between {winner_id} and {loser_id}")
         self.db.execute("UPDATE observations SET valid_until=?, status='invalidated' "
                         "WHERE id=?", (at, loser_id))
-        ev_row = self.db.execute("SELECT evidence FROM edges WHERE id=?",
-                                 (edge["id"],)).fetchone()
+        ev_row = (self.db.execute("SELECT evidence FROM edges WHERE id=?",
+                                  (edge["id"],)).fetchone()
+                  if edge else None)
         try:
             ev = json.loads(ev_row["evidence"] or "{}")
         except (ValueError, TypeError):
             ev = {}
         ev["resolution"] = {"winner": winner_id, "loser": loser_id,
                             "resolved_by": resolved_by, "resolved_at": at}
-        self.db.execute("UPDATE edges SET valid_until=?, evidence=? WHERE id=?",
-                        (at, json.dumps(ev), edge["id"]))
+        if edge:
+            self.db.execute(
+                "UPDATE edges SET valid_until=?, evidence=? WHERE id=?",
+                (at, json.dumps(ev), edge["id"]))
+        # The loser may contradict several claims; invalidating it
+        # closes every live contradicts edge touching it.
+        self.db.execute(
+            "UPDATE edges SET valid_until=? WHERE type='contradicts' "
+            "AND valid_until IS NULL AND (src_id=? OR dst_id=?)",
+            (at, loser_id, loser_id))
         self.db.commit()
         abandoned, unblocked = [], []
         for w in self.db.execute(
@@ -972,11 +1188,15 @@ class KG:
                 "work_unblocked": unblocked}
 
     # -- hybrid search (embeddings + BM25, reciprocal rank fusion) ---------
-    def _search_docs(self, kinds):
+    def _search_docs(self, kinds, include_historical=False):
         docs = []
         if "observation" in kinds:
-            for r in self.db.execute(
-                    "SELECT id,text,embedding,status FROM observations"):
+            sql = "SELECT id,text,embedding,status FROM observations"
+            if not include_historical:
+                # Current-state search: duplicate/invalidated/stale/
+                # superseded claims are history, not present belief.
+                sql += " WHERE status='active'"
+            for r in self.db.execute(sql):
                 docs.append(("observation", r["id"], r["text"], r["embedding"],
                              r["status"]))
         if "entity" in kinds:
@@ -1053,7 +1273,8 @@ class KG:
         return {k: (i + 1, round(v, 3)) for i, (k, v) in enumerate(ranked)}
 
     def search(self, query: str, k: int = 10,
-               kinds=("observation", "entity", "work_item")) -> list[dict]:
+               kinds=("observation", "entity", "work_item"),
+               include_historical=False) -> list[dict]:
         """Hybrid search: embedding similarity + BM25 keyword, fused by
         reciprocal rank fusion (RRF, k=60). Embeddings find paraphrases
         but are nearly blind to identifiers; BM25 is exact on identifiers
@@ -1061,7 +1282,7 @@ class KG:
         Read-path only; indexes are derived and rebuildable."""
         import numpy as np
 
-        docs = self._search_docs(kinds)
+        docs = self._search_docs(kinds, include_historical)
         if not docs:
             return []
         q = self.embedder.encode([query])[0]
@@ -1103,7 +1324,8 @@ class KG:
 
         q = self.embedder.encode([text])[0]
         rows = self.db.execute(
-            "SELECT id,text,author,status,embedding FROM observations").fetchall()
+            "SELECT id,text,author,status,embedding FROM observations "
+            "WHERE status='active'").fetchall()
         if not rows:
             return []
         mat = np.stack([blob_to_vec(r["embedding"]) for r in rows])
@@ -1144,32 +1366,65 @@ class KG:
 # --------------------------------------------------------------------------
 
 def sync_flags(kg: KG, flags: list[dict], today: str) -> dict:
-    """Upsert knob entities + removal work items from a flag registry.
+    """Upsert knob entities + removal work items from a flag registry,
+    propagating registry state changes to existing work (G1).
 
-    Registry rows: {id, name, owner, rollout_state, rollout_completed (date|null),
-    created}. Rules (policy as data, applied uniformly):
+    Registry rows: {id, name, owner, rollout_state, rollout_completed
+    (date|null), created}. Rules (policy as data, applied uniformly):
       - entity knob:<id> upserted by canonical ID
-      - rollout complete -> removal work item, blocked until completed+30d
-        (not_before precondition); ready if that date has passed
-      - rollout in progress -> removal work item blocked on rollout-complete
-        observation-condition
-      - permanent disposition in registry -> no work item created
-    Re-running with the same registry is a no-op (returns created=0).
+      - rollout complete -> removal work blocked until completed+30d
+        (not_before precondition); ready if that date has passed.
+        If work already exists from the ramping era, its preconditions
+        are rewritten to the not_before rule (state propagation).
+      - rollout in progress -> removal work blocked on rollout-complete;
+        existing ready work is demoted back to blocked.
+      - permanent -> no work created; existing open removal work is
+        abandoned with a state-change observation as evidence (the
+        golden path is the authority lane: a flag that became a kill
+        switch must not stay removable).
+    Re-running with the same registry is a no-op. Claimed/done work is
+    never rewritten by sync (a human/agent owns it by then).
     """
-    created_entities = created_work = 0
+    created_entities = created_work = updated_work = abandoned_work = 0
     today_d = datetime.fromisoformat(today).date()
+    kg.set_clock(today + "T12:00:00+00:00")
     for f in flags:
         eid = f"knob:{f['id']}"
-        existed = kg.db.execute("SELECT id FROM entities WHERE id=?", (eid,)).fetchone()
+        existed = kg.db.execute("SELECT id FROM entities WHERE id=?",
+                                (eid,)).fetchone()
         kg.add_entity(eid, "knob", f["name"],
-                      f"Rollout flag owned by {f['owner']}. State: {f['rollout_state']}.",
-                      attrs=f, source="structured-sync:flag-registry", upsert=True)
+                      f"Rollout flag owned by {f['owner']}. "
+                      f"State: {f['rollout_state']}.",
+                      attrs=f, source="structured-sync:flag-registry",
+                      upsert=True)
         if not existed:
             created_entities += 1
-        if f["rollout_state"] == "permanent":
-            continue
         wid = f"work:remove-{f['id']}"
-        if kg.db.execute("SELECT id FROM work_items WHERE id=?", (wid,)).fetchone():
+        existing = kg.db.execute("SELECT * FROM work_items WHERE id=?",
+                                 (wid,)).fetchone()
+        if f["rollout_state"] == "permanent":
+            if existing and existing["status"] in (
+                    "proposed", "ready", "blocked"):
+                oid = f"obs:sync-{f['id']}-permanent-{today}"
+                if not kg.db.execute(
+                        "SELECT id FROM observations WHERE id=?",
+                        (oid,)).fetchone():
+                    kg.observe(
+                        oid,
+                        f"Flag registry: {f['id']} {f['name']} is now "
+                        "permanent; do not remove it.",
+                        author="structured-sync:flag-registry",
+                        author_kind="system",
+                        provenance={"registry_state": "permanent",
+                                    "source_date": today},
+                        about=(eid,), created_at=kg.now())
+                kg.set_work_status(wid, "abandoned",
+                                   resolution_obs_id=oid)
+                kg.add_edge("observation", oid, "work_item", wid,
+                            "affects", "structured-sync:flag-registry",
+                            1.0, {"effect": "abandoned",
+                                  "reason": "registry state permanent"})
+                abandoned_work += 1
             continue
         if f["rollout_state"] == "complete" and f.get("rollout_completed"):
             done_d = datetime.fromisoformat(f["rollout_completed"]).date()
@@ -1182,13 +1437,36 @@ def sync_flags(kg: KG, flags: list[dict], today: str) -> dict:
             status = "blocked"
             pre = [{"kind": "observation_condition",
                     "condition": f"rollout of knob {f['id']} complete",
-                    "rule": "removable 30 days after rollout completes"}]
-        kg.propose_work(wid, "flag-removal", f"Remove knob {f['name']} ({f['id']})",
-                        entity_id=eid, created_by="structured-sync:flag-registry",
+                    "rule": "removable 30 days after rollout completes",
+                    "entity_id": eid,
+                    "satisfied_by_keywords": ["rollout complete",
+                                              "rollout completed"]}]
+        if existing:
+            if existing["status"] in ("proposed", "ready", "blocked"):
+                old_pre = json.loads(existing["preconditions"] or "[]")
+                # Preserve non-sync preconditions (contradictions etc).
+                kept = [p for p in old_pre
+                        if p.get("kind") == "contradiction"]
+                new_pre = kept + pre
+                new_status = "blocked" if kept else status
+                if (new_pre != old_pre
+                        or new_status != existing["status"]):
+                    kg.db.execute(
+                        "UPDATE work_items SET preconditions=?, "
+                        "status=?, updated_at=? WHERE id=?",
+                        (json.dumps(new_pre), new_status, kg.now(), wid))
+                    kg.db.commit()
+                    updated_work += 1
+            continue
+        kg.propose_work(wid, "flag-removal",
+                        f"Remove knob {f['name']} ({f['id']})",
+                        entity_id=eid,
+                        created_by="structured-sync:flag-registry",
                         preconditions=pre, status=status)
         created_work += 1
-    return {"entities_created": created_entities, "work_created": created_work,
-            "flags_seen": len(flags)}
+    return {"entities_created": created_entities,
+            "work_created": created_work, "work_updated": updated_work,
+            "work_abandoned": abandoned_work, "flags_seen": len(flags)}
 
 
 # --------------------------------------------------------------------------
@@ -1213,29 +1491,82 @@ class Sweep:
         self.run_id = run_id or f"sweep-{int(time.time())}"
         self.decisions = []
         self.judged_pairs = []  # (kind, a_id, b_id, verdict, from_cache)
+        # Sweep date drives the graph clock: all writes this sweep make
+        # carry simulated time when a simulation provides `today`.
+        if today:
+            kg.set_clock(today + "T12:00:00+00:00")
+
+    def now(self) -> str:
+        return self.kg.now()
 
     def log(self, action, detail):
         self.decisions.append({"action": action, **detail})
         self.kg.db.execute(
             "INSERT INTO sweep_log(run_id,ts,action,detail) VALUES(?,?,?,?)",
-            (self.run_id, now_iso(), action, json.dumps(detail)))
+            (self.run_id, self.now(), action, json.dumps(detail)))
         self.kg.db.commit()
 
     def judge_pair(self, kind, a_id, b_id, a_text, b_text) -> dict:
         ph = _pair_hash(kind, a_id, b_id, a_text, b_text, self.judge.name)
         cached = self.kg.db.execute(
-            "SELECT verdict,confidence FROM judge_cache WHERE pair_hash=?", (ph,)).fetchone()
+            "SELECT verdict,confidence,attempts,last_attempt FROM judge_cache "
+            "WHERE pair_hash=?", (ph,)).fetchone()
+        if cached and cached["verdict"] == "parse_failure":
+            # Bounded retry: a pair the judge persistently cannot
+            # answer must not burn a call every sweep forever
+            # (local model 90-day run: 1 call/sweep at day 88/90).
+            # Retry up to 2 attempts, then cool down 30 days.
+            last = (cached["last_attempt"] or "")[:10]
+            age = ((datetime.fromisoformat(self.today).date()
+                    - datetime.fromisoformat(last).date()).days
+                   if last else 999)
+            if (cached["attempts"] or 1) >= 2 and age < 30:
+                v = {"verdict": "unrelated", "confidence": 0.0,
+                     "reason": "parse failure (cooldown)",
+                     "from_cache": True, "latency_s": 0.0,
+                     "parse_failure": True}
+                self.judged_pairs.append(
+                    (kind, a_id, b_id, v["verdict"], True))
+                return v
+            cached = None
         if cached:
             v = {"verdict": cached["verdict"], "confidence": cached["confidence"],
                  "from_cache": True, "latency_s": 0.0, "parse_failure": False}
         else:
-            v = self.judge.classify(a_text, b_text, kind=kind)
+            try:
+                v = self.judge.classify(a_text, b_text, kind=kind)
+            except Exception as e:
+                # Judge endpoint failure (G6): fail soft per pair, log,
+                # never cache the failure as a verdict; a re-run with
+                # the judge back up re-judges exactly these pairs.
+                v = {"verdict": "unrelated", "confidence": 0.0,
+                     "reason": f"judge error: {e}", "raw": "",
+                     "latency_s": 0.0, "parse_failure": True}
+                self.log("judge_error", {"kind": kind, "a": a_id,
+                                         "b": b_id, "error": str(e)})
             v["from_cache"] = False
-            self.kg.db.execute(
-                "INSERT OR REPLACE INTO judge_cache(pair_hash,kind,a_id,b_id,verdict,"
-                "confidence,judge,raw,latency_s,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                (ph, kind, a_id, b_id, v["verdict"], v["confidence"], self.judge.name,
-                 v.get("raw", ""), v.get("latency_s", 0.0), now_iso()))
+            # Parse failures are not verdicts, but they are attempts:
+            # record them with a bounded-retry counter instead of
+            # either caching a permanent "unrelated" or re-paying a
+            # judge call every sweep forever.
+            if v.get("parse_failure"):
+                self.kg.db.execute(
+                    "INSERT INTO judge_cache(pair_hash,kind,a_id,b_id,verdict,"
+                    "confidence,judge,raw,latency_s,created_at,attempts,"
+                    "last_attempt) VALUES(?,?,?,?,?,?,?,?,?,?,1,?) "
+                    "ON CONFLICT(pair_hash) DO UPDATE SET "
+                    "attempts=judge_cache.attempts+1, last_attempt=excluded.last_attempt",
+                    (ph, kind, a_id, b_id, "parse_failure", 0.0,
+                     self.judge.name, v.get("raw", ""),
+                     v.get("latency_s", 0.0), self.now(), self.now()))
+            else:
+                self.kg.db.execute(
+                    "INSERT OR REPLACE INTO judge_cache(pair_hash,kind,a_id,b_id,verdict,"
+                    "confidence,judge,raw,latency_s,created_at,attempts,"
+                    "last_attempt) VALUES(?,?,?,?,?,?,?,?,?,?,1,?)",
+                    (ph, kind, a_id, b_id, v["verdict"], v["confidence"], self.judge.name,
+                     v.get("raw", ""), v.get("latency_s", 0.0), self.now(),
+                     self.now()))
             self.kg.db.commit()
         self.judged_pairs.append((kind, a_id, b_id, v["verdict"], v["from_cache"]))
         return v
@@ -1269,6 +1600,9 @@ class Sweep:
         fails0 = getattr(self.judge, "parse_failures", 0)
         self.judge.start()
         try:
+            lifecycle = self._lifecycle_pass()
+            linked = self._link_unlinked_pass()
+            expired = self._expire_claims()
             cand = self._observation_pass()
             ent_cand = self._entity_pass()
             work_cand = self._work_dedup_pass()
@@ -1289,6 +1623,8 @@ class Sweep:
             "decisions": self.decisions,
             "judge_calls": getattr(self.judge, "calls", 0) - calls0,
             "parse_failures": getattr(self.judge, "parse_failures", 0) - fails0,
+            "lifecycle": lifecycle, "linked_observations": linked,
+            "claims_expired": expired,
             "derived_work": derived, "contradiction_blocked": blocked,
             "transitions": transitions,
             "abandoned": abandoned,
@@ -1296,9 +1632,125 @@ class Sweep:
         }
         return summary
 
+    def _lifecycle_pass(self):
+        """Stale-vs-reintroduced classification for claims about removed
+        entities. The distinguishing evidence is provenance time vs
+        removal time, not text similarity: a claim whose source
+        predates removal is stale on arrival; a current-source claim
+        asserting the entity is back reintroduces it as a new
+        generation. Runs before judging/derivation/mining so stale
+        claims never reach them as active evidence."""
+        actions = []
+        for ent in self.kg.db.execute(
+                "SELECT id,attrs FROM entities WHERE canonical_id IS NULL"):
+            st = self.kg.entity_state(ent["id"])
+            if st["state"] != "removed" or not st["removed_at"]:
+                continue
+            for o in self.kg.db.execute(
+                    "SELECT o.id,o.text,o.provenance,o.created_at "
+                    "FROM observations o JOIN edges e "
+                    "ON e.src_kind='observation' AND e.src_id=o.id "
+                    "AND e.type='about' AND e.dst_id=? "
+                    "WHERE o.status='active'", (ent["id"],)).fetchall():
+                try:
+                    prov = json.loads(o["provenance"] or "{}")
+                except (ValueError, TypeError):
+                    prov = {}
+                source_date = prov.get("source_date") or \
+                    (o["created_at"] or "")[:10]
+                removed_date = st["removed_at"][:10]
+                text = o["text"].lower()
+                reintro = any(p in text for p in (
+                    "reintroduced", "regression", "is back",
+                    "reads again", "exists again"))
+                if source_date > removed_date and reintro:
+                    res = self.kg.mark_entity_reintroduced(
+                        ent["id"], at=self.now(), evidence_obs_id=o["id"])
+                    actions.append({"action": "entity_reintroduced",
+                                    **res})
+                    self.log("entity_reintroduced", actions[-1])
+                    break
+                if source_date <= removed_date:
+                    # Resolution observations themselves are about the
+                    # entity and postdate/eq removal; keep them.
+                    if any(p in text for p in ("removed", "no longer "
+                                               "exists")) and \
+                            source_date == removed_date:
+                        continue
+                    self.kg.db.execute(
+                        "UPDATE observations SET status='stale', "
+                        "valid_until=? WHERE id=?",
+                        (st["removed_at"], o["id"]))
+                    self.kg.db.commit()
+                    actions.append(
+                        {"action": "stale_observation_suppressed",
+                         "observation": o["id"], "entity": ent["id"],
+                         "source_date": source_date,
+                         "removed_at": st["removed_at"]})
+                    self.log("stale_observation_suppressed", actions[-1])
+        return actions
+
+    def _link_unlinked_pass(self):
+        """G2: link unlinked active observations to entities they name.
+        Deterministic identifier lane first (entity id suffix / name
+        appears verbatim in the claim); that is the common explorer
+        failure mode and needs no inference."""
+        linked = []
+        entities = self.kg.db.execute(
+            "SELECT id,name FROM entities WHERE canonical_id IS NULL"
+        ).fetchall()
+        for o in self.kg.db.execute(
+                "SELECT id,text,author FROM observations "
+                "WHERE status='active' AND id NOT IN "
+                "(SELECT src_id FROM edges WHERE type='about' "
+                "AND src_kind='observation')").fetchall():
+            text = o["text"].lower()
+            for e in entities:
+                suffix = e["id"].split(":", 1)[-1].lower()
+                name = (e["name"] or "").lower()
+                ident = suffix.split(".")[-1]
+                if ident and len(ident) >= 4 and ident in text:
+                    if self.kg.add_edge(
+                            "observation", o["id"], "entity", e["id"],
+                            "about", "sweep:linking", 0.9,
+                            {"how": "identifier match",
+                             "identifier": ident, "run": self.run_id},
+                            valid_from=self.today):
+                        linked.append({"observation": o["id"],
+                                       "entity": e["id"],
+                                       "identifier": ident})
+                        self.log("observation_linked", linked[-1])
+                    break
+        return linked
+
+    def _expire_claims(self):
+        """Stale claim leases return work to ready (G5)."""
+        expired = []
+        for w in self.kg.db.execute(
+                "SELECT id,claimer,claim_expires_at FROM work_items "
+                "WHERE status='claimed' AND claim_expires_at IS NOT NULL "
+                "AND claim_expires_at<=?", (self.now(),)).fetchall():
+            self.kg.db.execute(
+                "UPDATE work_items SET status='ready', claimer=NULL, "
+                "claimed_at=NULL, claim_expires_at=NULL, updated_at=? "
+                "WHERE id=?", (self.now(), w["id"]))
+            self.kg.db.commit()
+            expired.append({"work_item": w["id"],
+                            "previous_claimer": w["claimer"],
+                            "expired_at": w["claim_expires_at"]})
+            self.log("claim_expired", expired[-1])
+        return expired
+
     def _observation_pass(self):
-        rows = [(r["id"], r["text"], r["embedding"]) for r in self.kg.db.execute(
-            "SELECT id,text,embedding FROM observations ORDER BY id")]
+        # Active claims only: duplicate/invalidated/stale/superseded
+        # observations are history. Judging them against new claims
+        # merges across epoch boundaries (Day-60 reintroduction into
+        # the Day-1 canonical) and wastes inference.
+        rows = [(r["id"], f"[observed {(r['created_at'] or '')[:10]}] "
+                 + r["text"], r["embedding"])
+                for r in self.kg.db.execute(
+                    "SELECT id,text,embedding,created_at FROM observations "
+                    "WHERE status='active' ORDER BY id")]
         text_of = {r[0]: r[1] for r in rows}
         pairs, neighbors = self.shortlist_pairs(rows, self.floor)
         for a, b, sim in sorted(pairs):
@@ -1316,12 +1768,16 @@ class Sweep:
                                     {"similarity": round(sim, 3), "run": self.run_id},
                                     valid_from=self.today):
                     self.kg.db.execute(
-                        "UPDATE observations SET canonical_id=?, status='duplicate' "
-                        "WHERE id=? AND canonical_id IS NULL", (canon, dup))
+                        "UPDATE observations SET canonical_id=?, "
+                        "status='duplicate', valid_until=? "
+                        "WHERE id=? AND canonical_id IS NULL",
+                        (canon, self.today, dup))
                     self.kg.db.commit()
                     self.log("duplicate_merged", {"duplicate": dup, "canonical": canon,
                                                   "similarity": round(sim, 3),
                                                   "confidence": conf})
+            elif verdict == "contradicts" and self._temporal_supersession(a, b):
+                pass  # world changed; earlier claim superseded, no block
             elif verdict == "contradicts":
                 if self.kg.add_edge("observation", a, "observation", b,
                                     "contradicts", f"sweep:{self.judge.name}", conf,
@@ -1336,6 +1792,42 @@ class Sweep:
                                  {"similarity": round(sim, 3), "run": self.run_id},
                                     valid_from=self.today)
         return {"pairs": len(pairs), "neighbors": neighbors}
+
+    _STATE_CHANGE = ("migrated", "zero readers", "no longer reads",
+                     "reintroduced", "no longer exists", "removed",
+                     "reads again", "back to")
+    _NORMATIVE = ("keep", "do not remove", "must not", "indefinitely",
+                  "should not")
+
+    def _temporal_supersession(self, a, b) -> bool:
+        """A later state-change claim superseding an earlier state
+        description is temporal progression, not contradiction
+        (local model 90-day run: "billing still reads" vs "billing
+        migrated" judged contradicts and blocked cleanup forever).
+        Normative claims (keep/do-not-remove) are never superseded
+        this way; those need explicit resolution."""
+        rows = {}
+        for oid in (a, b):
+            r = self.kg.db.execute(
+                "SELECT text,created_at FROM observations WHERE id=?",
+                (oid,)).fetchone()
+            rows[oid] = (r["text"].lower(), (r["created_at"] or "")[:10])
+        (ta, da), (tb, db) = rows[a], rows[b]
+        if da == db:
+            return False
+        earlier, later = (a, b) if da < db else (b, a)
+        etext, ltext = rows[earlier][0], rows[later][0]
+        if any(m in etext for m in self._NORMATIVE):
+            return False
+        if not any(m in ltext for m in self._STATE_CHANGE):
+            return False
+        self.kg.db.execute(
+            "UPDATE observations SET status='superseded', valid_until=? "
+            "WHERE id=? AND status='active'", (self.today, earlier))
+        self.kg.db.commit()
+        self.log("temporal_supersession",
+                 {"superseded": earlier, "by": later})
+        return True
 
     def _entity_pass(self):
         rows = [(r["id"], f"{r['kind']}: {r['name']}. {r['description']}", r["embedding"])
@@ -1501,12 +1993,30 @@ class Sweep:
             if all(re.search(r"\b(not|never|isn't|isnt|aren't|no)\b[^.]{0,30}$",
                              text[max(0, i - 40):i]) for i in mentions):
                 continue
+            # A removal record ("removed X; the deprecated field no
+            # longer exists") is not a deprecation claim about a
+            # present field; deriving from it resurrects work in the
+            # next generation.
+            if any(p in text for p in ("no longer exists",
+                                       "field was removed",
+                                       "has been removed")):
+                continue
             ents = self.kg.db.execute(
                 "SELECT e.id,e.kind,e.name FROM edges ed JOIN entities e "
                 "ON e.id=ed.dst_id WHERE ed.src_kind='observation' AND ed.src_id=? "
                 "AND ed.type='about' AND e.kind='field'", (o["id"],)).fetchall()
             for e in ents:
+                # Episode identity: generation 1 keeps the canonical
+                # id; a reintroduced field (generation >= 2) derives a
+                # fresh work item instead of colliding with the done
+                # episode. Removed entities derive nothing (stale
+                # claims were already suppressed in lifecycle pass).
+                st = self.kg.entity_state(e["id"])
+                if st["state"] == "removed":
+                    continue
                 wid = f"work:remove-{e['id'].split(':',1)[-1]}"
+                if st["generation"] > 1:
+                    wid = f"{wid}-g{st['generation']}"
                 if self.kg.db.execute("SELECT id FROM work_items WHERE id=?",
                                        (wid,)).fetchone():
                     continue
@@ -1525,6 +2035,19 @@ class Sweep:
                     "AND e.kind='service'", (o["id"],)).fetchone()
                 pre = []
                 status = "proposed"
+                if not svc and any(m in o["text"].lower() for m in (
+                        "still read", "still reads", "remaining reader",
+                        "pending migration", "still keys")):
+                    # Reader named in text but not linked as a service
+                    # entity (full sim 2026-12-28: legacy_user_id work
+                    # went ready while billing still read it).
+                    pre = [{"kind": "observation_condition",
+                            "condition": f"readers migrated off {e['name']}",
+                            "entity_id": e["id"],
+                            "satisfied_by_keywords": ["migrated",
+                                                      "zero readers",
+                                                      "no longer reads"]}]
+                    status = "blocked"
                 if svc:
                     pre = [{"kind": "observation_condition",
                             "condition": f"{svc['name']} migrated off {e['name']}",
@@ -1577,8 +2100,8 @@ class Sweep:
                     if not ost or ost[0] != "active":
                         continue
                     if any(x.get("kind") == "contradiction"
-                           and x.get("observation") == obs
-                           and x.get("with") == other for x in pre):
+                           and {x.get("observation"), x.get("with")}
+                           == {obs, other} for x in pre):
                         continue
                     pre.append({"kind": "contradiction", "observation": obs,
                                 "with": other,
@@ -1587,11 +2110,39 @@ class Sweep:
                     blocked.append({"work_item": w["id"], "observation": obs,
                                     "contradicted_by": other})
                     self.log("work_blocked_contradiction", blocked[-1])
+            # Textual normative dispute: an active keep/do-not-remove
+            # claim about the target blocks removal work even when
+            # the judge missed the contradicts edge (local model attempt
+            # 2: temporal prompt guidance suppressed remove-vs-keep).
+            if w["entity_id"] and (w["type"] or "").endswith("removal"):
+                for o in self.kg.db.execute(
+                        "SELECT o.id,o.text FROM observations o "
+                        "JOIN edges e ON e.src_kind='observation' "
+                        "AND e.src_id=o.id AND e.type='about' "
+                        "AND e.dst_id=? WHERE o.status='active'",
+                        (self.kg.canonical_entity_id(w["entity_id"]),)):
+                    t = o["text"].lower()
+                    if not (("keep" in t or "do not remove" in t)
+                            and "permanent" not in t):
+                        continue
+                    if any(x.get("kind") == "contradiction"
+                           and x.get("with") == o["id"] for x in pre):
+                        continue
+                    pre.append({"kind": "contradiction",
+                                "observation": None, "with": o["id"],
+                                "textual": True,
+                                "rule": "blocked until keep-claim resolved"})
+                    changed = True
+                    blocked.append({"work_item": w["id"],
+                                    "observation": None,
+                                    "contradicted_by": o["id"],
+                                    "textual": True})
+                    self.log("work_blocked_contradiction", blocked[-1])
             if changed:
                 self.kg.db.execute(
                     "UPDATE work_items SET preconditions=?, status='blocked', "
                     "updated_at=? WHERE id=?",
-                    (json.dumps(pre), now_iso(), w["id"]))
+                    (json.dumps(pre), self.now(), w["id"]))
                 self.kg.db.commit()
         return blocked
 
@@ -1620,7 +2171,14 @@ class Sweep:
                         "OR (src_id=? AND dst_id=?))",
                         (p.get("observation"), p.get("with"),
                          p.get("with"), p.get("observation"))).fetchone()
-                    if live or not p.get("observation"):
+                    inactive = any(
+                        (self.kg.db.execute(
+                            "SELECT status FROM observations WHERE id=?",
+                            (oid,)).fetchone() or ["active"])[0] != "active"
+                        for oid in (p.get("observation"), p.get("with")))
+                    if (live and not inactive) or (
+                            not p.get("observation")
+                            and not p.get("textual")):
                         satisfied = False
                     elif p.get("textual"):
                         # Textual dispute (no edge): satisfied only
@@ -1651,9 +2209,26 @@ class Sweep:
                 elif p["kind"] == "observation_condition":
                     kws = p.get("satisfied_by_keywords", [])
                     hit = None
+                    justifying = {r[0] for r in self.kg.db.execute(
+                        "SELECT src_id FROM edges WHERE type='justifies' "
+                        "AND dst_id=?", (w["id"],))}
                     for o in self.kg.db.execute(
-                            "SELECT id,text FROM observations WHERE status='active'"):
+                            "SELECT id,text,created_at FROM observations "
+                            "WHERE status='active'"):
+                        # Evidence must postdate the work it unblocks
+                        # and cannot be the claim that created it:
+                        # "wait until billing has migrated" must not
+                        # satisfy its own precondition (audit finding).
+                        if o["id"] in justifying:
+                            continue
+                        if (o["created_at"] or "") < (w["created_at"] or ""):
+                            continue
                         t = o["text"].lower()
+                        if any(p in t for p in (
+                                "must wait", "wait until", "once ",
+                                "after billing migrates",
+                                "removable after", "remove after")):
+                            continue
                         if kws and any(k in t for k in kws):
                             # must be about the condition entity or the work entity
                             about = {r[0] for r in self.kg.db.execute(

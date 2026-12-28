@@ -9,13 +9,12 @@ counts as tested: the local model filling **all** model roles
 this planted test codebase, scored against `GROUND_TRUTH.md`, with a
 second sweep for idempotence and an edge-type census. Unit tests +
 stub demo are necessary but **not sufficient**. (Origin: the Dec 25
-edge-vocabulary reduction initially shipped with the local-model e2e
+edge-vocabulary reduction initially shipped with the local model e2e
 skipped; this rule closes that gap.) Record each run dated below
 with scores vs ground truth and vs the previous run. The 2026-12-25
 run at the end of this file is the first under the rule.
 
-
-"Can we test our demo on an actual codebase... script a local model
+"Can we test our demo on an actual codebase... script local
 to act as the explorer agent, working agent, etc." Then: comprehensive
 test suite, two-tier work generation (cheap triage bit-flip + stronger
 miner), clear numbered scripts, and the acceptance criterion: ingest
@@ -36,9 +35,9 @@ end to end.
   `04-triage`, `05-mine`, `06-work`, `07-search`, chained by
   `run-all.py`. The integration test drives these same scripts.
 - `poc/miner.py` — two-tier work generation: cheap triage flips a
-  `worth_mining` bit per entity (keyword heuristic or a local model yes/no);
-  stronger miner (a local model rich prompt in PoC, small/cheap remote model interface
-  in production) proposes work with justification edges + preconditions.
+  `worth_mining` bit per entity (keyword heuristic or local model yes/no);
+  stronger miner (local model rich prompt in PoC, small/cheap remote interface
+  at work) proposes work with justification edges + preconditions.
   Miner proposes only; never ready directly from the fuzzy lane.
 - `poc/tests/test_suite.py` — 9 deterministic tests (hash embedder,
   stub judge/miner): sync states+idempotence, word cap, intake,
@@ -47,17 +46,14 @@ end to end.
   One command: `python3 poc/tests/test_suite.py`. `demo.py` unchanged
   alongside.
 
-## Run it
+## Run it (mini)
 
 ```sh
-pip install -r requirements.txt   # from repo root
-python3 poc/tests/test_suite.py   # unit suite, no LLM needed
-# end to end (needs an OpenAI-compatible LLM endpoint):
-export CERES_LLM_BASE_URL=http://127.0.0.1:11434/v1
-export CERES_LLM_MODEL=llama3.1
-python3 poc/scripts/run-all.py
+cd ~/knowledge-graph-exploration
+constellation-lab/.venv/bin/python poc/tests/test_suite.py   # unit suite
+constellation-lab/.venv/bin/python poc/scripts/run-all.py    # end to end
 # or step by step:
-PY=python3
+PY=constellation-lab/.venv/bin/python
 $PY poc/scripts/01-sync-flags.py
 $PY poc/scripts/02-explore.py --agent explorer-a \
   --files schema/schema.py,services/billing.py,services/checkout.py
@@ -71,7 +67,7 @@ $PY poc/scripts/06-work.py
 $PY poc/scripts/07-search.py legacy_status_code
 ```
 
-## Results (local machine, 2026-12-24, BGE-M3 + a local model, ~8.5 min wall)
+## Results (mini, 2026-12-24, BGE-M3 + local model, ~8.5 min wall)
 
 **Ingest.** Sync: 5 entities, 4 work items (JK-2002 permanent → none;
 JK-2001/JK-2005 ready; JK-2003 blocked to 2027-01-09; JK-2004
@@ -143,6 +139,7 @@ check + FLAGS entry in `services/flags.py` (copy under
 (emb 1/BM25 1), entity #2, both explorer observations next,
 mined work item #5 — exact identifier dominates, as designed.
 
+local model server shut down after; verified no listener. Unrelated services untouched.
 
 ## Honest limitations
 
@@ -159,12 +156,12 @@ mined work item #5 — exact identifier dominates, as designed.
 - Sweep judge time dominates (321 s for 43 pairs ≈ 7.5 s/pair);
   a cheap remote judge changes this economics entirely.
 
-## Re-run with work dedup + policy fix (local machine, 2026-12-24 late)
+## Re-run with work dedup + policy fix (mini, 2026-12-24 late)
 
 Work-item dedup (exact identity key + fuzzy search/judge, miner
 prevention + sweep lane) and the abandon-on-permanent policy fix
 built in; suite now 14 tests. Full pipeline re-run (BGE-M3 +
-a local model, ~13.7 min; sweep judge calls 49 + 24, 0 parse failures):
+local model, ~13.7 min; sweep judge calls 49 + 24, 0 parse failures):
 
 - **Miner: 9 proposals, 3 created, 6 merged into existing work.**
   Exact merges: JK-2001, JK-2003, JK-2005 flag removals into
@@ -187,11 +184,11 @@ a local model, ~13.7 min; sweep judge calls 49 + 24, 0 parse failures):
   needed (miner prevention had already caught them) — the cure
   lane's cost is judge calls; verdict caching makes re-runs cheap.
 
-a local model shut down after; verified no listener/process. 
+local model shut down after; verified no listener/process. Unrelated services untouched.
 
-## Full simulation run (local machine, 2026-12-25, first under the rule)
+## Full simulation run (mini, 2026-12-25, first under the rule)
 
-A local model in **all** model roles against the new 6-edge vocabulary
+local model in **all** model roles against the new 6-edge vocabulary
 (about / justifies / duplicates / contradicts / depends_on /
 affects + free-form descriptive). Structured sync is deterministic
 by design (golden path, not a model role). BGE-M3 embeddings,
@@ -206,7 +203,7 @@ tests, suite 30 → 33, then the full sim re-ran fresh):
 1. **Triage crash**: `LocalModelTriage` asked with `max_tokens=10`;
    reasoning ate the budget, content came back `None`, `.strip()`
    crashed. Fix: 512 tokens, empty/unparseable answer defaults to
-   worth-mining (high recall), `llm_ask` None-guarded.
+   worth-mining (high recall), `local_ask` None-guarded.
 2. **R1 negation**: rule derivation created removal work for the
    trap field `legacy_region_code` from an observation saying
    "explicitly **not** deprecated". Fix: skip when every deprecation
@@ -231,7 +228,7 @@ tests, suite 30 → 33, then the full sim re-ran fresh):
   merges, zero `contradicts` edges (bundled claims again). Derived
   both field removals, **no trap work** (fix 2 verified live).
   JK-2001 abandon **deferred**, work blocked (fix 3 verified live).
-- **Triage (local-model bit-flip)**: 6/9 flagged. Correct skips: trap
+- **Triage (local model bit-flip)**: 6/9 flagged. Correct skips: trap
   field, JK-2003 (wait-30). Miss: `legacy_status_code` skipped, so
   the miner never attached its audit/reader blocking reason — its
   removal work ended **ready** instead of blocked. Triage recall is
@@ -273,4 +270,67 @@ triage recall gates miner recall; explorer claim-bundling defeats
 contradiction edges (atomicity lever, G4); keyword rules need
 negation/dispute guards.
 
-Local model shut down after; verified no listener/process.
+local model shut down after; verified no listener/process. Unrelated services untouched. Not pushed to GitHub (separate approval).
+
+## 2026-12-28 — 90-day longitudinal sim + full simulation
+
+Standing rules added (2026-12-28): all Ceres testing includes
+the local agents (local model) in the loop — stub runs are inner-loop
+only; always upload finished iterations to GitHub via the scrubbed
+public tree and verify remote head. Recorded in `docs/SIMULATION.md`.
+
+**Longitudinal sim** (`poc/longitudinal_sim.py`, one DB, 90 simulated
+days, evolving codebase; details in `docs/SIMULATION.md`):
+
+- Baseline (stub, pre-fix): **11/24, 95 model calls**. Stale docs
+  resurrected removal work; reintroduction created no fresh work;
+  claim guards absent; registry changes ignored (G1); trap mined.
+- Stub after fixes: **27/27, 22 calls**; paraphrase variant 27/27.
+- local model + BGE-M3 attempt 1: **21/27, 59 calls** — temporal
+  progression judged `contradicts` blocked cleanup; unparseable pair
+  burned a call per sweep. Fixed: temporal supersession, dated
+  judge prompts, bounded parse-failure retry.
+- Attempt 2: **24/27, 55 calls** — remove-vs-keep contradiction
+  suppressed by prompt. Fixed: textual normative-dispute block,
+  textual resolution path.
+- Attempts 3–4: **27/27, 55 calls** (judge 40, triage 7, miner 8); attempt 4 on final code after full-sim fix.
+  No-change cycle and repeat sweep: 0 model calls.
+- Unit suite 33 → 43 tests. G1/G2(identifier lane)/G3/G5/G10
+  implemented; G6 partial (per-pair fail-soft + bounded retry).
+
+**Full existing simulation** (local model all roles, planted codebase,
+run-all pipeline on a copy, mini):
+
+- Attempt 1: sync 5 entities/4 work, re-sync 0/0; explorers 12 obs;
+  sweep judge 49 calls, 0 parse failures, 368 s; derived both field
+  removals, no trap work; JK-2001 blocked (abandon deferred);
+  `legacy_status_code` blocked via textual keep-claim (Dec 25 triage
+  miss fixed); triage flagged 5/8 entities listed; miner 6 proposals
+  → 3 created, 3 exact-merged; sweep 2 judge 9 calls (1 parse
+  failure, bounded-retry recorded); working agent completed
+  JK-2005, codebase tests 4/4; search `legacy_status_code` work #1,
+  entity #2. Edge census: about 22, justifies 9, duplicates 2,
+  related 13; zero legacy types. Sweep 3: 9 judge calls judging the
+  resolution observation, one `observation_linked` decision, no
+  work changes.
+- Blemish: `legacy_user_id` removal ended **ready** while billing
+  still read it — derivation only blocked when the reader was a
+  linked service entity, and the miner proposed the migration as
+  separate ready work with no blocked reason. Fix: derivation
+  blocks on textual reader markers ("still read", "pending
+  migration", …) with a migration precondition.
+- Attempt 2 (final code): sync 5/4, re-sync 0/0; explorers 12 obs;
+  sweep judge 49 calls, 0 parse failures, 365 s; triage flagged
+  JK-2001, both fields, billing + legacy_export modules (skipped
+  JK-2003/JK-2005/checkout); miner 6 proposals → 3 created
+  (billing migration, format_currency dedup, dead module),
+  3 exact-merged; sweep 2 judge 9 calls (1 parse failure);
+  working agent completed JK-2005, tests 4/4. Final work (9):
+  blocked — JK-2001, JK-2003, JK-2004, `legacy_status_code`,
+  `legacy_user_id` (attempt-1 blemish fixed); ready — billing
+  migration, format dedup, dead module; done — JK-2005. No trap
+  work. Edge census: about 22, justifies 9, duplicates 2,
+  related 13; zero legacy types. Sweep 3 (idempotence): 9 judge
+  calls on the resolution observation's pairs, one
+  `observation_linked`, no work changes. local model shut down,
+  verified no listener after each run.
