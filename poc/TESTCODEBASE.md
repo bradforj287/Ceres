@@ -334,3 +334,82 @@ run-all pipeline on a copy, mini):
   calls on the resolution observation's pairs, one
   `observation_linked`, no work changes. local model shut down,
   verified no listener after each run.
+
+## 2026-12-29 — G4 claim splitting + G2 fuzzy linking (local-model complete)
+
+Iteration: sweep-time decomposition of bundled observations into
+atomic child claims (G4), judge-confirmed fuzzy entity linking (G2
+completion), entity-link partition in observation dedup,
+family-aware contradiction resolution.
+
+- Longitudinal harness extended to 33 checkpoints (bundled-claim arc
+  days 2-9). **Baseline pre-fix stub: 28/33, 32 calls** — twin bundle
+  whole-merged with unique claim lost, bundled contradiction produced
+  zero edges, fuzzy claim unlinked, resolution killed the factual
+  sibling. **After fix stub: 33/33 canonical (57 calls: judge 21,
+  splitter 16, triage 10, miner 10), 33/33 paraphrase (53 calls).**
+  Unit suite 43 -> 51 tests. Reports in
+  `poc/longitudinal-results/{baseline-,stub-,stub-paraphrase-}2026-12-29.md`.
+- Findings while iterating (stub): templated deprecated claims about
+  *different* fields merged as duplicates (entity links must
+  partition dedup — now enforced); temporal supersession swallowed a
+  claim-level contradicts verdict because "should not be removed"
+  contains the state-change marker "removed" (normative later claims
+  now excluded); family resolution initially left a normative
+  sibling blocking work after resolution.
+- **Local model longitudinal attempt 1: 29/33, 194 calls** (judge 158,
+  splitter 16, triage 9, miner 11). Four failures, all fixed with
+  regression tests (suite 51 -> 55): (1) sibling claims split from
+  one bundle were judged against each other — day-60 "deprecated
+  again" child "contradicted" its own "reintroduced" sibling and
+  the contradiction precondition blocked fresh work past migration
+  (days 75/80); siblings now never pair. (2) Normative keep claim
+  duplicate-merged into a factual claim (day 12); normative-vs-
+  factual duplicate verdicts now downgrade to related. (3)
+  Historical search crowded split parents out of top-k (day 30);
+  historical search now returns observations as written (parents).
+  (4) Day-9 factual sibling merged as duplicate into a still-active
+  canonical — fact preserved; checkpoint now counts that as
+  surviving. Economics: shortlist floor 0.35 paid 158 judge calls
+  for 26 actionable verdicts; floor calibrated to 0.6 for semantic
+  embedders (all duplicate sims >= 0.726, contradicts >= 0.617 in
+  that run; hash test embedder keeps 0.35).
+- **Local model longitudinal attempt 2: 33/33, 146 calls** (judge 110,
+  splitter 16, triage 9, miner 11; 88 embedding texts). Day-88
+  no-change cycle and day-90 repeat sweep: zero model calls. Edge
+  census: about 89, affects 5, contradicts 5, depends_on 2,
+  duplicates 13, justifies 38, related 61, split_from 36.
+- **Full run-all simulation attempt 1** (explorers 6+6 obs, sweep
+  judge 33 calls 0 parse failures, triage 6/7 flagged, miner 5
+  proposals -> 2 created / 3 exact-merged, working agent completed
+  JK-2005, codebase tests 4/4): one wrong state —
+  `legacy_user_id` removal **ready** while billing still read it.
+  Reader claim children inherited only the service link, and
+  derivation only scanned the deprecated claim itself. Fixes:
+  identifier linking now covers already-linked claims naming a
+  distinctive identifier; derivation scans all active claims about
+  the field for reader markers.
+- **Full run-all attempt 2 (final code):** sync 5 entities / 4 work,
+  re-sync 0/0; explorers 6+6 obs (10 split into 24 atomic claims);
+  sweep judge 44 calls, 0 parse failures; triage 6/7 (trap skipped);
+  miner 7 proposals -> 4 created (2 migrations, dead module, +
+  nightly-export migration), 3 exact-merged; sweep 2 judge 2 calls
+  (1 parse failure); working agent completed JK-2005, tests 4/4;
+  search `legacy_status_code` work #1. Final work (10): blocked —
+  JK-2001, JK-2003, JK-2004, `legacy_status_code`,
+  `legacy_user_id`; ready — 3 migrations + dead module; done —
+  JK-2005. No trap work. `format_currency` dedup not proposed
+  (neither explorer surfaced it this run). Sweep 3 (idempotence):
+  judge 10 calls on the resolution observation (1 parse failure),
+  resolution split + linked, no work-state changes. Edge census:
+  about 57, contradicts 1, duplicates 7, justifies 28, related 23,
+  split_from 28; zero legacy types.
+- **Local model longitudinal attempt 3 (final code, after full-sim
+  fixes): 33/33, 146 calls** — same counts as attempt 2, confirming
+  the linking/derivation fixes did not regress the longitudinal
+  arc. Local model shut down and verified no listener after every run.
+  Reports: `poc/longitudinal-results/local-model-2026-12-29{,-attempt2,-attempt3}.md`.
+- `justifies` evidence: family resolution and contradiction
+  blocking now operate on claim-level justifies edges (38 in the
+  longitudinal DB, 28 in full sim); prose-in-work-item would lose
+  which atomic claim justifies which work when a bundle splits.

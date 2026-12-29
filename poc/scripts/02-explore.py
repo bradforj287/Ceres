@@ -20,6 +20,7 @@ files = [f.strip() for f in args.files.split(",") if f.strip()]
 kg = open_kg(args)
 
 prompt = f"""You are an explorer agent surveying part of a codebase for maintenance issues: deprecated fields, dead code, duplicated code, stale feature flags, contradictions between code and docs. You write observations into a knowledge graph. One observation = one atomic claim, in your own words, naming the exact identifiers involved.
+Atomicity is load-bearing: bundled claims defeat duplicate detection and contradiction flagging downstream. "field X is deprecated" and "service Y still reads X" are TWO observations. "Remove X once Y migrates" is one observation (the condition qualifies the recommendation). If you find both a removal case and a keep case for the same target, write them as separate observations — never bundle both sides into one.
 
 Files assigned to you:
 {read_codebase_files(args.codebase, files)}

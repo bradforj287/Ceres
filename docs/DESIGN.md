@@ -388,7 +388,16 @@ rationales:
 - **Atomicity.** One observation should assert one claim. A 2,000-word
   observation is a report, not a claim; it cannot be cleanly duplicated,
   contradicted, or superseded. The cap forces splitting into atomic
-  observations that the sweep can actually reason about.
+  observations that the sweep can actually reason about. The cap alone
+  did not deliver atomicity in practice (2026-12-25 e2e: explorers
+  bundled claims well under the cap, duplicate merges were zero,
+  contradictions never edged), so since 2026-12-29 the sweep also
+  *enforces* it: a split pass decomposes bundled observations into
+  atomic child claims before judging. Write path stays cheap;
+  decomposition is garbage collection, like dedup. Children are
+  materialized nodes (not pairwise sub-claim verdicts) so a partial
+  contradiction can be resolved without invalidating true sibling
+  claims.
 - **Dilution.** An embedding is an average over the text. Long texts
   average away the signal — a deprecated-field claim buried in three
   paragraphs of unrelated context will not shortlist against its twin.

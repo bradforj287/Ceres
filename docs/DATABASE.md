@@ -108,7 +108,10 @@ the sweep cleans up.
 | `provenance` | TEXT (JSON) | Evidence: file paths, diff links, grep output, run IDs. Exempt from the word cap; not embedded. |
 | `embedding`, `embedding_model` | BLOB, TEXT | Vector of `text` + model name. Derived. |
 | `canonical_id` | TEXT NULL | NULL = canonical. Non-NULL = duplicate of that observation (set by sweep with a `duplicates` edge). |
-| `status` | TEXT | `active` (live claim) · `duplicate` (merged into canonical; leaves default views) · `invalidated` (lost a contradiction resolution; `valid_until` closed). |
+| `status` | TEXT | `active` (live claim) · `duplicate` (merged into canonical; leaves default views) · `invalidated` (lost a contradiction resolution; `valid_until` closed) · `split` (bundled parent decomposed into atomic children by the sweep, 2026-12-29) · `stale`/`superseded` (temporal/lifecycle closure). |
+| `parent_id` | TEXT NULL | G4: set on atomic children split from a bundled parent observation; NULL for roots. Children inherit author/provenance/`about`/`justifies` and the parent's `created_at` (claim date). |
+| `split_state` | TEXT NULL | NULL = not yet split-checked · `atomic` (checked, one claim, or splitter gave up after bounded retries) · `split` (decomposed). Checked rows cost zero splitter calls on later sweeps. |
+| `split_attempts` | INTEGER | Bounded-retry counter for splitter parse/grounding failures (max 2, then `atomic` + loud sweep-log entry). |
 | `created_at` | TEXT | When the claim was made (caller may backdate for imported history). Canonical-selection tiebreaker: earlier wins. |
 | `valid_from` | TEXT | When the claim became believed-true. Defaults to `created_at`; backfilled by migration. |
 | `valid_until` | TEXT NULL | NULL = still believed. Set on invalidation. As-of queries include the row iff `valid_from <= as_of < valid_until`. |

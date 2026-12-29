@@ -156,3 +156,56 @@ reintroduction claims), stub inner loop: 27/27, 18–19 calls.
 
 Standing full existing simulation: recorded dated in
 `poc/TESTCODEBASE.md`.
+
+## G4 claim splitting + G2 fuzzy linking (2026-12-29)
+
+The longitudinal harness gained a bundled-claim arc (days 2-9, second
+deprecated field `legacy_discount_code`) and family-aware checkpoints
+(33 total): twin bundles sharing two sub-claims with one unique,
+bundled keep-contradiction, atomic control, identifier-free fuzzy
+claim + decoy, family resolution. Splitter calls are accounted as
+their own inference role.
+
+- **Baseline (pre-fix code, stub, same harness): 28/33, 32 model
+  calls.** All 27 original checkpoints pass; the five new substantive
+  checkpoints fail exactly as the 2026-12-25 e2e predicted: twin
+  bundle whole-merged (unique claim lost), zero contradicts edges
+  from the bundled keep claim, fuzzy claim unlinked, resolution
+  invalidated the whole bundle including its true factual sibling.
+  Report: `poc/longitudinal-results/baseline-2026-12-29-stub.md`.
+- **Fix:** sweep-time claim splitting (materialized atomic children,
+  grounding-validated splitter output, bounded retry), entity-link
+  partition enforced in observation dedup (templated claims about
+  different fields no longer merge), family-aware
+  `resolve_contradiction` (normative siblings lose, factual siblings
+  survive), G2 fuzzy linking lane (embedding shortlist + judge),
+  temporal-supersession guard for normative later claims
+  ("should not be removed" is not a state change).
+- **Stub inner loop after fix: 33/33 canonical (57 calls: judge 21,
+  splitter 16, triage 10, miner 10), 33/33 paraphrase (53 calls).**
+  Unit suite 43 -> 51. No-change cycle and repeat sweep still zero
+  model calls (split-checked marking + verdict cache). Cost note:
+  +25 calls vs baseline buys claim-level correctness; the splitter
+  pays one call per new observation — a deterministic bundle
+  pre-filter is the obvious economics lever, deliberately not added
+  yet (single-sentence bundles exist; measure the local model first).
+- **Local model runs (2026-12-29, BGE-M3):** longitudinal
+  attempt 1 **29/33, 194 calls** — sibling claims judged against
+  each other (self-contradiction precondition blocked fresh work),
+  normative claim duplicate-merged into factual, historical search
+  crowded out split parents, shortlist floor 0.35 paid 158 judge
+  calls for 26 actionable verdicts. Fixes: siblings never pair,
+  normative-vs-factual duplicates downgrade to related, historical
+  search returns as-written parents, floor 0.6 for semantic
+  embedders (calibrated: duplicate sims >= 0.726, contradicts
+  >= 0.617). Attempt 2: **33/33, 146 calls** (judge 110, splitter
+  16, triage 9, miner 11), no-change/repeat sweeps zero calls.
+  Full run-all attempt 1 found `legacy_user_id` removal ready
+  while billing still read it (reader claim linked only to the
+  service; derivation scanned only the deprecated claim) — fixed
+  via identifier linking for already-linked claims + derivation
+  reader scan across all claims about the field. Full attempt 2
+  clean (all 10 work items in ground-truth states, JK-2005 done,
+  tests 4/4, sweep-3 idempotent). Longitudinal attempt 3 on final
+  code: **33/33, 146 calls**. Suite 55 tests. Local model shutdown
+  verified after every run. Detail in `poc/TESTCODEBASE.md`.

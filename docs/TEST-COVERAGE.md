@@ -119,7 +119,7 @@ on permanent / writes state-change observations) + e2e test:
 sync ramping → sync complete → sweep → work ready; sync ready →
 sync permanent → work abandoned with reason. Deterministic; stub-friendly.
 
-**G2 — Sweep entity-linking. IDENTIFIER LANE IMPLEMENTED 2026-12-28** (judge-confirmed fuzzy linking still open). Original gap: Design promises the sweep proposes `about` links for
+**G2 — Sweep entity-linking. IMPLEMENTED 2026-12-28/29** (identifier lane 2026-12-28; judge-confirmed fuzzy lane 2026-12-29: embedding shortlist top-3 + `entity_link` judge verdict, confidence ≥0.6, cached; decoy claims stay unlinked — longitudinal day 7, `TestFuzzyLinking20261229`). Original gap: Design promises the sweep proposes `about` links for
 unlinked observations (embedding+BM25 shortlist, judge confirms).
 No code does this: unlinked observations are searchable but invisible
 to entity views, derivation, and mining. *Needed:* implement linking
@@ -135,14 +135,24 @@ exact-ID only, so merged history is hidden from the canonical page —
 the opposite of the merge's purpose. *Needed:* view fix + unit test.
 Deterministic.
 
-**G4 — Observation atomicity / duplicate recall (medium, model-quality).**
-E2E merged zero duplicate observations: explorer claims bundle extra
-context, judge says "related." Options: atomicity instruction in
-explorer prompt, judge prompt tuning, or cluster-level dedup.
-*Needed:* e2e scenario with two explorers over identical territory
-and an assertion on merge rate; inherently model-dependent, so this
-is a measured-quality test, not a pass/fail unit test. Documented
-rather than implemented here.
+**G4 — Observation atomicity / duplicate recall. IMPLEMENTED
+2026-12-29 (sweep-time claim splitting).** E2E merged zero duplicate
+observations: explorer claims bundle extra context, judge says
+"related." Fix is architectural, not prompt-only: the sweep's split
+pass decomposes bundled observations into atomic child claims
+(materialized nodes, `parent_id` + `split_from` edge, parent closes
+as `status='split'`) before linking/judging/derivation, so dedup,
+contradiction, temporal supersession, and family resolution all
+operate at claim granularity. Splitter output is grounding-checked
+(no invented identifiers, bounded count/expansion); failure is
+bounded-retry then marked atomic and logged. Explorer prompt
+atomicity instruction strengthened as the prevention layer.
+Evidence: longitudinal days 2-9 (twin bundles partial-merge, bundled
+contradiction edges, resolution preserves factual sibling, atomic
+control unsplit), baseline 28/33 → 33/33 stub inner loop;
+`TestClaimSplitting20261229`. Local-model decomposition quality is the
+remaining measured-quality question (full-sim run pending at time
+of writing).
 
 **G5 — Claim guards and stale claims. IMPLEMENTED 2026-12-28.** Original gap: No protection
 against double-claim, claiming blocked work, or a claimer dying

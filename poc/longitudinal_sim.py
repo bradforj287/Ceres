@@ -49,6 +49,12 @@ START = date(2027, 1, 1)
 FIELD = "field:user_profile.legacy_user_id"
 TRAP = "field:orders.legacy_region_code"
 BILLING = "service:billing"
+# G4/G2 arc (2026-12-29): bundled explorer claims about a second
+# deprecated field, twin bundles sharing sub-claims, a bundled
+# keep-contradiction, an atomic control, and unlinked claims that
+# only fuzzy linking can attach.
+FIELD2 = "field:orders.legacy_discount_code"
+REPORTING = "service:reporting"
 OPEN = kgmod.KG.OPEN_WORK_STATUSES
 
 
@@ -85,6 +91,7 @@ class CountingJudge:
         self.inner = inner
         self.name = inner.name
         self.calls = 0
+        self.splitter_calls = 0
         self.parse_failures = 0
 
     def start(self):
@@ -96,6 +103,14 @@ class CountingJudge:
     def classify(self, a, b, kind="observation"):
         v = self.inner.classify(a, b, kind=kind)
         self.calls += 1
+        self.parse_failures = getattr(self.inner, "parse_failures", 0)
+        return v
+
+    def split_claims(self, text):
+        # G4 splitter role (2026-12-29): counted separately from the
+        # pair judge so decomposition economics are visible.
+        v = self.inner.split_claims(text)
+        self.splitter_calls += 1
         self.parse_failures = getattr(self.inner, "parse_failures", 0)
         return v
 
@@ -212,6 +227,7 @@ class Sim:
     def phase(self, day, name, fn):
         """Run a sweep/triage/mine phase, accounting inference by role."""
         before = {"judge": self.judge.calls,
+                  "splitter": self.judge.splitter_calls,
                   "triage": self.triage_calls,
                   "miner": self.miner_calls,
                   "embed_texts": self.embedder.texts}
@@ -219,6 +235,8 @@ class Sim:
         result = fn()
         rec = {"day": day, "phase": name,
                "judge_calls": self.judge.calls - before["judge"],
+               "splitter_calls": (self.judge.splitter_calls
+                                  - before["splitter"]),
                "triage_calls": self.triage_calls - before["triage"],
                "miner_calls": self.miner_calls - before["miner"],
                "embed_texts": self.embedder.texts - before["embed_texts"],
@@ -228,10 +246,11 @@ class Sim:
             rec["cache_hits"] = sum(1 for p in result["judged_pairs"]
                                     if p[4])
             rec["pairs_considered"] = len(result["judged_pairs"])
-        rec["model_calls"] = (rec["judge_calls"] + rec["triage_calls"]
-                              + rec["miner_calls"])
+        rec["model_calls"] = (rec["judge_calls"] + rec["splitter_calls"]
+                              + rec["triage_calls"] + rec["miner_calls"])
         self.phases.append(rec)
         print(f"    phase {name}: judge={rec['judge_calls']} "
+              f"splitter={rec['splitter_calls']} "
               f"triage={rec['triage_calls']} miner={rec['miner_calls']} "
               f"({rec['seconds']}s)", flush=True)
         return result
@@ -282,6 +301,48 @@ class Sim:
             "SELECT status,canonical_id FROM observations WHERE id=?",
             (oid,)).fetchone()
         return dict(r) if r else None
+
+    # -- G4 families ---------------------------------------------------
+    # A bundled observation split by the sweep becomes a parent
+    # (status 'split') plus atomic children (parent_id set).
+    # Checkpoints assert on families so they state ground truth
+    # (claim merged / claim live) rather than one storage shape;
+    # on pre-G4 code family() is just [oid] and the G4 checkpoints
+    # fail on substance, not on missing columns.
+    def family(self, oid):
+        cols = {r[1] for r in self.kg.db.execute(
+            "PRAGMA table_info(observations)")}
+        if "parent_id" not in cols:
+            return [oid]
+        kids = [r[0] for r in self.kg.db.execute(
+            "SELECT id FROM observations WHERE parent_id=? ORDER BY id",
+            (oid,))]
+        return [oid] + kids
+
+    def family_rows(self, oid):
+        out = []
+        for mid in self.family(oid):
+            r = self.kg.db.execute(
+                "SELECT id,text,status,canonical_id FROM observations "
+                "WHERE id=?", (mid,)).fetchone()
+            if r:
+                out.append(dict(r))
+        return out
+
+    def live_contra_between(self, fam_a, fam_b):
+        n = 0
+        for a in fam_a:
+            for b in fam_b:
+                n += self.kg.db.execute(
+                    "SELECT COUNT(*) FROM edges WHERE "
+                    "type='contradicts' AND valid_until IS NULL AND "
+                    "((src_id=? AND dst_id=?) OR (src_id=? AND dst_id=?))",
+                    (a, b, b, a)).fetchone()[0]
+        return n
+
+    def open_work_for(self, entity_id):
+        return [w for w in self.work_rows(entity_id)
+                if w["status"] in OPEN and "removal" in (w["type"] or "")]
 
     def try_claim(self, wid, claimer, day):
         """Claim via the guarded API if present, else the legacy path.
@@ -341,6 +402,12 @@ class Sim:
                       "Active region code used for tax jurisdiction.")
         kg.add_entity(BILLING, "service", "billing",
                       "Billing service, invoice lookups.")
+        kg.add_entity(FIELD2, "field", "orders.legacy_discount_code",
+                      "Deprecated discount code column on orders, "
+                      "superseded by discount_id; monthly finance "
+                      "exports still read it.")
+        kg.add_entity(REPORTING, "service", "reporting",
+                      "Reporting service, monthly finance exports.")
         self.check(0, "sync: ramping blocked, complete ready, permanent none",
                    self._wstatus("work:remove-JK-3001") == "blocked"
                    and self._wstatus("work:remove-JK-3002") == "ready"
@@ -380,6 +447,74 @@ class Sim:
                    self.work_rows(TRAP))
         first_work_id = ow[0]["id"] if ow else None
 
+        # Day 2 (G4): bundled discovery of a second deprecated field.
+        # Three atomic claims in one observation — the exact shape
+        # that defeated dedup/contradiction judging on 2026-12-25.
+        self.event(2, "explorer-a bundles three claims about "
+                      "legacy_discount_code")
+        kg.observe("obs:d02-bundle-a",
+                   "orders.legacy_discount_code is deprecated, "
+                   "superseded by discount_id. Reporting still reads "
+                   "legacy_discount_code for monthly finance exports. "
+                   "legacy_discount_code should be removed once "
+                   "reporting migrates to discount_id.",
+                   author="explorer-a",
+                   provenance={"evidence": "schema/schema.py",
+                               "source_date": day_date(2)},
+                   about=(FIELD2, REPORTING), created_at=day_ts(2))
+        self.sweep(2)
+        fam_a = self.family("obs:d02-bundle-a")
+        ow2 = self.open_work_for(FIELD2)
+        self.check(2, "G4: bundled observation split into atomic claims",
+                   len(fam_a) >= 3
+                   and len(ow2) == 1 and ow2[0]["status"] == "blocked",
+                   f"family={fam_a} work="
+                   f"{[(w['id'], w['status']) for w in ow2]}")
+
+        # Day 3 (G4): twin bundle sharing two sub-claims, one unique.
+        self.event(3, "explorer-b twin bundle: two shared claims, "
+                      "one unique")
+        kg.observe("obs:d03-bundle-b",
+                   "orders.legacy_discount_code is deprecated, "
+                   "superseded by discount_id. Reporting still reads "
+                   "legacy_discount_code for monthly finance exports. "
+                   "Checkout caches legacy_discount_code nightly for "
+                   "coupon validation.",
+                   author="explorer-b",
+                   provenance={"evidence": "services/checkout.py",
+                               "source_date": day_date(3)},
+                   about=(FIELD2,), created_at=day_ts(3))
+        self.sweep(3)
+        rows_b = self.family_rows("obs:d03-bundle-b")
+        merged_b = [r for r in rows_b if r["status"] == "duplicate"
+                    and r["canonical_id"] in fam_a]
+        unique_b = [r for r in rows_b if r["status"] == "active"
+                    and "caches" in r["text"].lower()]
+        ow2 = self.open_work_for(FIELD2)
+        self.check(3, "G4: shared sub-claims merge, unique sub-claim "
+                      "survives",
+                   len(merged_b) >= 2 and len(unique_b) == 1
+                   and len(ow2) == 1 and ow2[0]["status"] == "blocked",
+                   f"b_family={[(r['id'], r['status']) for r in rows_b]} "
+                   f"merged={len(merged_b)} unique_active="
+                   f"{[r['id'] for r in unique_b]}")
+
+        # Day 4 (G4 control): an already-atomic claim stays whole.
+        self.event(4, "atomic control claim about legacy_discount_code")
+        kg.observe("obs:d04-atomic",
+                   "legacy_discount_code values are stored as integers.",
+                   author="explorer-a",
+                   provenance={"evidence": "schema/schema.py",
+                               "source_date": day_date(4)},
+                   about=(FIELD2,), created_at=day_ts(4))
+        self.sweep(4)
+        st_atomic = self.obs_status("obs:d04-atomic")
+        self.check(4, "G4 control: atomic claim is not split",
+                   len(self.family("obs:d04-atomic")) == 1
+                   and st_atomic and st_atomic["status"] == "active",
+                   f"family={self.family('obs:d04-atomic')} "
+                   f"status={st_atomic}")
+
         # Day 5: duplicate discovery by another agent.
         self.event(5, "explorer-b independently rediscovers the same field")
         kg.observe("obs:d05-duplicate",
@@ -393,14 +528,77 @@ class Sim:
                    about=(FIELD, BILLING), created_at=day_ts(5))
         self.sweep(5)
         self.triage_mine(5)
-        st = self.obs_status("obs:d05-duplicate")
+        rows_dup = self.family_rows("obs:d05-duplicate")
+        leaves = rows_dup[1:] or rows_dup
+        fam_d01 = self.family("obs:d01-discover")
         self.check(5, "duplicate observation merged into canonical",
-                   st and st["status"] == "duplicate"
-                   and st["canonical_id"] == "obs:d01-discover", st)
+                   bool(leaves) and all(
+                       r["status"] == "duplicate"
+                       and r["canonical_id"] in fam_d01 for r in leaves),
+                   [(r["id"], r["status"], r["canonical_id"])
+                    for r in rows_dup])
         ow = self.open_field_work()
         self.check(5, "still exactly one open field-removal work",
                    len(ow) == 1 and ow[0]["id"] == first_work_id,
                    [(w["id"], w["status"]) for w in ow])
+
+        # Day 6 (G4): bundled keep-contradiction. The keep claim is
+        # bundled with a true factual sibling; whole-vs-whole judging
+        # called this shape "related" on 2026-12-25 and no
+        # contradicts edge existed.
+        self.event(6, "bundled keep claim contradicts removal claim")
+        kg.observe("obs:d06-bundle-keep",
+                   "legacy_discount_code must be kept indefinitely "
+                   "for tax audit joins. legacy_discount_code should "
+                   "not be removed. Reporting exports "
+                   "legacy_discount_code totals every month.",
+                   author="explorer-c",
+                   provenance={"evidence": "docs/audit.md",
+                               "source_date": day_date(6)},
+                   about=(FIELD2,), created_at=day_ts(6))
+        self.sweep(6)
+        fam_keep = self.family("obs:d06-bundle-keep")
+        contra = self.live_contra_between(
+            fam_keep, fam_a + self.family("obs:d03-bundle-b"))
+        ow2 = self.open_work_for(FIELD2)
+        self.check(6, "G4: bundled contradiction edges at claim level, "
+                      "work blocked",
+                   contra >= 1 and len(ow2) == 1
+                   and ow2[0]["status"] == "blocked",
+                   f"live contradicts edges={contra} keep_family="
+                   f"{fam_keep} work="
+                   f"{[(w['id'], w['status']) for w in ow2]}")
+
+        # Day 7 (G2 fuzzy): unlinked claim naming no identifier
+        # verbatim, plus a decoy that must stay unlinked.
+        self.event(7, "unlinked fuzzy claim + decoy")
+        kg.observe("obs:d07-fuzzy",
+                   "The deprecated discount code column on orders is "
+                   "still read by monthly finance exports.",
+                   author="explorer-c",
+                   provenance={"evidence": "services/reporting.py",
+                               "source_date": day_date(7)},
+                   about=(), created_at=day_ts(7))
+        kg.observe("obs:d07-decoy",
+                   "The cafeteria menu rotates every week.",
+                   author="explorer-c",
+                   provenance={"evidence": "docs/office.md",
+                               "source_date": day_date(7)},
+                   about=(), created_at=day_ts(7))
+        self.sweep(7)
+        fuzzy_linked = kg.db.execute(
+            "SELECT COUNT(*) FROM edges WHERE type='about' "
+            "AND src_id IN (%s) AND dst_id=?" % ",".join(
+                "?" * len(self.family("obs:d07-fuzzy"))),
+            (*self.family("obs:d07-fuzzy"), FIELD2)).fetchone()[0]
+        decoy_linked = kg.db.execute(
+            "SELECT COUNT(*) FROM edges WHERE type='about' "
+            "AND src_id='obs:d07-decoy'").fetchone()[0]
+        self.check(7, "G2: fuzzy linking attaches identifier-free "
+                      "claim, decoy stays unlinked",
+                   fuzzy_linked >= 1 and decoy_linked == 0,
+                   f"fuzzy about->{FIELD2}: {fuzzy_linked}, "
+                   f"decoy about edges: {decoy_linked}")
 
         # Day 8: unlinked rediscovery (no about edge; G2 stress).
         self.event(8, "explorer-c writes unlinked claim naming the field")
@@ -412,12 +610,64 @@ class Sim:
                                "source_date": day_date(8)},
                    about=(), created_at=day_ts(8))
         self.sweep(8)
+        fam_d08 = self.family("obs:d08-unlinked")
         linked = kg.db.execute(
             "SELECT COUNT(*) FROM edges WHERE type='about' "
-            "AND src_id='obs:d08-unlinked' AND dst_id=?",
-            (FIELD,)).fetchone()[0]
+            "AND src_id IN (%s) AND dst_id=?" % ",".join(
+                "?" * len(fam_d08)),
+            (*fam_d08, FIELD)).fetchone()[0]
         self.check(8, "sweep links unlinked observation to its entity",
-                   linked == 1, f"about edges to field: {linked}")
+                   linked >= 1, f"about edges to field: {linked}")
+
+        # Day 9 (G4): human resolves the bundled contradiction at
+        # family level. Only the keep claims lose; the true factual
+        # sibling (monthly exports) and the removal claims stay live,
+        # and work stays blocked on the reporting migration.
+        self.event(9, "human resolves bundled contradiction: keep loses")
+        try:
+            kg.resolve_contradiction("obs:d02-bundle-a",
+                                     "obs:d06-bundle-keep",
+                                     resolved_by="human:maintainer",
+                                     at=day_ts(9))
+            resolved9 = True
+        except Exception as e:
+            resolved9 = f"{type(e).__name__}: {e}"
+        self.sweep(9)
+        rows_keep = self.family_rows("obs:d06-bundle-keep")
+        keep_dead = [r for r in rows_keep
+                     if r["status"] == "invalidated"
+                     and any(p in r["text"].lower() for p in (
+                         "kept", "do not remove", "not be removed",
+                         "keep " ))]
+        # The factual sibling survives if it is active OR merged as
+        # a duplicate into a still-active canonical claim (the fact
+        # is preserved, claim-level; Local model 2026-12-29 merged
+        # "exports totals every month" into "still reads for
+        # monthly finance exports" — same fact, not a loss).
+        def _canon_active(r):
+            if not r["canonical_id"]:
+                return False
+            row = kg.db.execute(
+                "SELECT status FROM observations WHERE id=?",
+                (r["canonical_id"],)).fetchone()
+            return bool(row) and row[0] == "active"
+        sibling_live = [r for r in rows_keep
+                        if "exports" in r["text"].lower()
+                        and (r["status"] == "active"
+                             or (r["status"] == "duplicate"
+                                 and _canon_active(r)))]
+        rows_a = self.family_rows("obs:d02-bundle-a")
+        removal_live = [r for r in rows_a if r["status"] == "active"
+                        and "deprecated" in r["text"].lower()]
+        ow2 = self.open_work_for(FIELD2)
+        self.check(9, "G4: resolution invalidates keep claims only, "
+                      "siblings survive",
+                   resolved9 is True and bool(keep_dead)
+                   and bool(sibling_live) and bool(removal_live)
+                   and len(ow2) == 1 and ow2[0]["status"] == "blocked",
+                   f"resolved={resolved9} keep_family="
+                   f"{[(r['id'], r['status']) for r in rows_keep]} "
+                   f"work={[(w['id'], w['status']) for w in ow2]}")
 
         # Day 12: contradiction — audit wants it kept.
         self.event(12, "docs/audit claim: keep legacy_user_id indefinitely")
@@ -431,10 +681,13 @@ class Sim:
                                "source_date": day_date(12)},
                    about=(FIELD,), created_at=day_ts(12))
         self.sweep(12)
+        fam_d12 = self.family("obs:d12-keep")
         contra = kg.db.execute(
             "SELECT COUNT(*) FROM edges WHERE type='contradicts' "
-            "AND valid_until IS NULL AND (src_id='obs:d12-keep' "
-            "OR dst_id='obs:d12-keep')").fetchone()[0]
+            "AND valid_until IS NULL AND (src_id IN (%s) "
+            "OR dst_id IN (%s))" % (",".join("?" * len(fam_d12)),
+                                    ",".join("?" * len(fam_d12))),
+            (*fam_d12, *fam_d12)).fetchone()[0]
         ow = self.open_field_work()
         textual = any("obs:d12-keep" in (w["preconditions"] or "")
                       for w in ow)
@@ -550,7 +803,8 @@ class Sim:
                          include_historical=True)
         self.check(30, "current search hides stale/historical claims",
                    "obs:d30-stale-doc" not in hit_ids
-                   and "obs:d01-discover" not in hit_ids
+                   and not (set(self.family("obs:d01-discover"))
+                            & set(hit_ids))
                    and any(h["id"] == "obs:d01-discover" for h in hist),
                    f"current={hit_ids}")
 
@@ -650,7 +904,8 @@ class Sim:
         self.check(60, "reintroduction creates FRESH work, old stays done",
                    len(fresh) == 1 and fresh[0]["status"] == "blocked"
                    and self._wstatus(first_work_id) == "done"
-                   and "obs:d60-reintroduced" in justified,
+                   and bool(set(self.family("obs:d60-reintroduced"))
+                            & set(justified)),
                    f"open={[(w['id'], w['status']) for w in ow]} "
                    f"justified_by={justified}")
         second_work_id = fresh[0]["id"] if fresh else None
@@ -725,19 +980,21 @@ class Sim:
 
         # Day 88: no-change cycle must cost ~zero inference.
         self.event(88, "no-change sweep+triage+mine cycle")
-        before = self.judge.calls + self.triage_calls + self.miner_calls
+        before = (self.judge.calls + self.judge.splitter_calls
+                  + self.triage_calls + self.miner_calls)
         self.sweep(88, name="sweep-nochange")
         self.triage_mine(88)
-        after = self.judge.calls + self.triage_calls + self.miner_calls
+        after = (self.judge.calls + self.judge.splitter_calls
+                 + self.triage_calls + self.miner_calls)
         self.check(88, "no-change cycle: zero model calls",
                    after == before, f"model calls delta={after-before}")
         then = kg.query_entity(FIELD, as_of=day_date(10))
         removed_view = kg.query_entity(FIELD, as_of=day_date(30))
+        fam_d01 = set(self.family("obs:d01-discover"))
         self.check(88, "as-of views: day10 claim live, day30 closed",
-                   any(o["id"] == "obs:d01-discover"
-                       for o in then["observations"])
-                   and not any(o["id"] == "obs:d01-discover"
-                               for o in removed_view["observations"]),
+                   bool(fam_d01 & {o["id"] for o in then["observations"]})
+                   and not (fam_d01 & {o["id"] for o in
+                                       removed_view["observations"]}),
                    f"day10={[o['id'] for o in then['observations']]} "
                    f"day30={[o['id'] for o in removed_view['observations']]}")
 
@@ -746,9 +1003,11 @@ class Sim:
         s1 = self.sweep(90, name="sweep-final-1")
         s2 = self.sweep(90, name="sweep-final-2")
         self.check(90, "second final sweep: no decisions, no judge calls",
-                   s2["decisions"] == [] and s2["judge_calls"] == 0,
+                   s2["decisions"] == [] and s2["judge_calls"] == 0
+                   and s2.get("splitter_calls", 0) == 0,
                    f"decisions={s2['decisions']} "
-                   f"judge_calls={s2['judge_calls']}")
+                   f"judge_calls={s2['judge_calls']} "
+                   f"splitter_calls={s2.get('splitter_calls', 0)}")
         stats = kg.stats()
         self.check(90, "edge census: only core + descriptive, no legacy",
                    not ({"same_as", "resolved_by", "unblocks", "supersedes"}
@@ -769,6 +1028,8 @@ class Sim:
         model_calls = sum(p["model_calls"] for p in self.phases)
         by_role = {
             "judge": sum(p["judge_calls"] for p in self.phases),
+            "splitter": sum(p.get("splitter_calls", 0)
+                            for p in self.phases),
             "triage": sum(p["triage_calls"] for p in self.phases),
             "miner": sum(p["miner_calls"] for p in self.phases),
         }
@@ -804,7 +1065,9 @@ class Sim:
                  f"Judge: {self.judge_name}; embedder: {self.embedder.name}",
                  f"Score: **{passed}/{total}** checkpoints",
                  f"Model calls: {model_calls} "
-                 f"(judge {by_role['judge']}, triage {by_role['triage']}, "
+                 f"(judge {by_role['judge']}, "
+                 f"splitter {by_role['splitter']}, "
+                 f"triage {by_role['triage']}, "
                  f"miner {by_role['miner']}); "
                  f"embedding texts {self.embedder.texts}",
                  "", "## Checkpoints", ""]
@@ -812,12 +1075,13 @@ class Sim:
             lines.append(f"- {'PASS' if c['passed'] else 'FAIL'} "
                          f"day {c['day']} {c['name']} — {c['evidence']}")
         lines += ["", "## Inference by phase", "",
-                  "| day | phase | judge | triage | miner | cache hits | "
-                  "active obs | open work |",
-                  "|---|---|---|---|---|---|---|---|"]
+                  "| day | phase | judge | splitter | triage | miner | "
+                  "cache hits | active obs | open work |",
+                  "|---|---|---|---|---|---|---|---|---|"]
         for p in self.phases:
             lines.append(
                 f"| {p['day']} | {p['phase']} | {p['judge_calls']} | "
+                f"{p.get('splitter_calls', 0)} | "
                 f"{p['triage_calls']} | {p['miner_calls']} | "
                 f"{p.get('cache_hits', '')} | "
                 f"{p['db']['active_observations']} | "

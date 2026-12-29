@@ -154,6 +154,29 @@ Entity B: {b}
 Reply with ONLY a JSON object, no other text:
 {{"verdict": "duplicate|related|unrelated", "confidence": 0.0-1.0, "reason": "one short sentence"}}"""
 
+LINK_PROMPT = """You are the entity-linking judge for a knowledge graph. An observation arrived without a link to the entity it is about. Decide whether it refers to the candidate entity (possibly by description rather than by exact identifier).
+- link: the observation is about this entity.
+- no_link: it is about something else, or too vague to attach.
+
+Observation: {a}
+Candidate entity: {b}
+
+Reply with ONLY a JSON object, no other text:
+{{"verdict": "link|no_link", "confidence": 0.0-1.0, "reason": "one short sentence"}}"""
+
+SPLIT_PROMPT = """You are the claim splitter for a knowledge graph. Observations must be atomic: one fact or one recommendation about one target. Explorer agents often bundle several claims into one observation, which defeats duplicate detection and contradiction flagging (a bundle is judged "related" to everything).
+
+Split the observation below into its atomic claims:
+- One claim = one fact or one recommendation. "X is deprecated" and "Y still reads X" are two claims. "Remove X once Y migrates" is ONE claim (the condition qualifies the recommendation; do not split it off).
+- Keep exact identifiers verbatim in every claim that needs them; never invent identifiers, facts, or recommendations that are not in the original.
+- Do not split evidence or context away from the claim it supports.
+- If the observation is already atomic, return it unchanged as a single claim.
+
+Observation: {text}
+
+Reply with ONLY a JSON object, no other text:
+{{"claims": ["atomic claim 1", "atomic claim 2"]}}"""
+
 WORK_PROMPT = """You are the work-item dedup judge for a knowledge graph. Record A is a proposed work item; Record B is an existing open work item.
 Classify:
 - duplicate: they call for the same change to the same target; doing one makes the other moot.
@@ -192,6 +215,56 @@ def parse_verdict(raw: str, allowed: set[str]) -> dict | None:
         conf = 0.5
     return {"verdict": v, "confidence": max(0.0, min(1.0, conf)),
             "reason": str(d.get("reason", ""))[:300]}
+
+
+def parse_claims(raw: str) -> list[str] | None:
+    """Extract the splitter's claim list; None on parse failure."""
+    if not raw:
+        return None
+    text = re.sub(r"```(?:json)?", "", raw)
+    m = re.search(r"\{.*\}|\[.*\]", text, re.S)
+    if not m:
+        return None
+    try:
+        d = json.loads(m.group(0))
+    except Exception:
+        return None
+    claims = d.get("claims") if isinstance(d, dict) else d
+    if not isinstance(claims, list) or not claims:
+        return None
+    out = [str(c).strip() for c in claims if str(c).strip()]
+    return out or None
+
+
+_IDENT_RE = re.compile(
+    r"[a-z][a-z0-9]*(?:_[a-z0-9]+)+(?:\.[a-z][a-z0-9_]*)?"
+    r"|[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*")
+
+
+def validate_claims(parent_text: str, claims: list[str]) -> list[str] | None:
+    """Grounding guard for splitter output (G4): bounded count, word
+    cap per claim, no invented identifiers, no wild expansion beyond
+    the parent. Returns deduped claims, or None if untrustworthy —
+    the observation then stays bundled rather than acquiring
+    hallucinated sub-claims."""
+    if not claims or len(claims) > 8:
+        return None
+    parent_idents = {m.group(0).lower()
+                     for m in _IDENT_RE.finditer(parent_text.lower())}
+    out, seen = [], set()
+    for c in claims:
+        if len(c.split()) < 2 or len(c.split()) > MAX_FREE_FORM_WORDS:
+            return None
+        idents = {m.group(0).lower()
+                  for m in _IDENT_RE.finditer(c.lower())}
+        if not idents <= parent_idents:
+            return None
+        if c.lower() not in seen:
+            seen.add(c.lower())
+            out.append(c)
+    if sum(len(c.split()) for c in out) > 2 * len(parent_text.split()) + 20:
+        return None
+    return out
 
 
 class LocalModelJudge:
@@ -251,6 +324,9 @@ class LocalModelJudge:
         elif kind == "work_item":
             prompt = WORK_PROMPT.format(a=a, b=b)
             allowed = {"duplicate", "depends_on", "related", "unrelated"}
+        elif kind == "entity_link":
+            prompt = LINK_PROMPT.format(a=a, b=b)
+            allowed = {"link", "no_link"}
         else:
             prompt = JUDGE_PROMPT.format(kind="observation", a=a, b=b)
             allowed = {"duplicate", "contradicts", "related", "unrelated"}
@@ -266,6 +342,22 @@ class LocalModelJudge:
         parsed.update(raw=raw, latency_s=latency, parse_failure=False)
         return parsed
 
+    def split_claims(self, text: str) -> dict:
+        """G4 splitter role: decompose a bundled observation into
+        atomic claims. Same server lifecycle as the judge; counted
+        separately by callers that account inference by role."""
+        t0 = time.time()
+        raw = self._ask(SPLIT_PROMPT.format(text=text), max_tokens=900)
+        latency = time.time() - t0
+        self.splitter_calls = getattr(self, "splitter_calls", 0) + 1
+        claims = parse_claims(raw)
+        if claims is None:
+            self.parse_failures += 1
+            return {"claims": None, "raw": raw, "latency_s": latency,
+                    "parse_failure": True}
+        return {"claims": claims, "raw": raw, "latency_s": latency,
+                "parse_failure": False}
+
 
 class StubJudge:
     """Deterministic lexical stub with the real interface. Fallback only —
@@ -277,6 +369,7 @@ class StubJudge:
     def __init__(self):
         self.parse_failures = 0
         self.calls = 0
+        self.splitter_calls = 0
 
     def start(self):
         pass
@@ -290,12 +383,17 @@ class StubJudge:
         ta = set(re.findall(r"[a-z0-9_]+", a.lower()))
         tb = set(re.findall(r"[a-z0-9_]+", b.lower()))
         jac = len(ta & tb) / max(1, len(ta | tb))
-        neg = {"keep", "retain", "never", "not", "permanent", "still"}
+        # Opposite-recommendation markers only: "still reads" vs
+        # "exports monthly" agree, and a flip on "still" edged them
+        # as contradicts in the 2026-12-29 stub sim.
+        neg = {"keep", "retain", "never", "not", "permanent"}
         flip = bool((ta ^ tb) & neg) and jac > 0.25
         if kind == "entity":
             verdict = "duplicate" if jac > 0.45 else ("related" if jac > 0.15 else "unrelated")
         elif kind == "work_item":
             verdict = "duplicate" if jac > 0.45 else ("related" if jac > 0.15 else "unrelated")
+        elif kind == "entity_link":
+            verdict = "link" if jac > 0.2 else "no_link"
         elif flip:
             verdict = "contradicts"
         elif jac > 0.45:
@@ -307,6 +405,20 @@ class StubJudge:
         return {"verdict": verdict, "confidence": round(min(0.95, jac + 0.2), 2),
                 "reason": f"jaccard={jac:.2f}", "raw": "", "latency_s": time.time() - t0,
                 "parse_failure": False}
+
+    def split_claims(self, text):
+        """Deterministic sentence/semicolon splitter. Plumbing-grade:
+        it cannot split a single-sentence bundle ("X deprecated and
+        Y still reads it, so wait") — that is what the model
+        splitter is for; stub results prove the machinery, not
+        decomposition quality."""
+        t0 = time.time()
+        self.splitter_calls += 1
+        parts = [p.strip() for p in re.split(
+            r"(?<=[.!?])\s+(?=[A-Z]|[a-z][a-z0-9]*_)|;\s*", text)
+            if p.strip()]
+        return {"claims": parts or [text], "raw": "",
+                "latency_s": time.time() - t0, "parse_failure": False}
 
 
 def get_judge(name: str):
@@ -330,7 +442,8 @@ CREATE TABLE IF NOT EXISTS observations(
   id TEXT PRIMARY KEY, text TEXT, author TEXT, author_kind TEXT,
   provenance TEXT, embedding BLOB, embedding_model TEXT,
   canonical_id TEXT, status TEXT DEFAULT 'active', created_at TEXT,
-  valid_from TEXT, valid_until TEXT);
+  valid_from TEXT, valid_until TEXT,
+  parent_id TEXT, split_state TEXT, split_attempts INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS work_items(
   id TEXT PRIMARY KEY, type TEXT, title TEXT, description TEXT DEFAULT '',
   status TEXT, claimer TEXT,
@@ -439,13 +552,22 @@ class KG:
             cols[t] = {r[1] for r in self.db.execute(f"PRAGMA table_info({t})")}
         adds = [("edges", "valid_from"), ("edges", "valid_until"),
                 ("observations", "valid_from"), ("observations", "valid_until"),
+                # G4 claim splitting (2026-12-29): parent_id links an
+                # atomic child to the bundled observation it came
+                # from; split_state NULL=unchecked, 'atomic',
+                # 'split'; split_attempts bounds splitter retries.
+                ("observations", "parent_id"),
+                ("observations", "split_state"),
+                ("observations", "split_attempts"),
                 ("work_items", "embedding"), ("work_items", "embedding_model"),
                 ("work_items", "canonical_id"),
                 ("work_items", "claimed_at"),
                 ("work_items", "claim_expires_at")]
         for t, c in adds:
             if c not in cols[t]:
-                typ = "BLOB" if c == "embedding" else "TEXT"
+                typ = ("BLOB" if c == "embedding"
+                       else "INTEGER DEFAULT 0" if c == "split_attempts"
+                       else "TEXT")
                 self.db.execute(f"ALTER TABLE {t} ADD COLUMN {c} {typ}")
         self.db.execute("UPDATE observations SET valid_from=created_at "
                         "WHERE valid_from IS NULL")
@@ -1063,7 +1185,8 @@ class KG:
         ph = ",".join("?" * len(ids))
         rows = self.db.execute(
             "SELECT o.id,o.text,o.author,o.status,o.created_at,o.valid_from,"
-            "o.valid_until,o.canonical_id FROM observations o "
+            "o.valid_until,o.canonical_id,o.parent_id,o.split_state "
+            "FROM observations o "
             "JOIN edges e ON e.src_kind='observation' AND e.src_id=o.id "
             "AND e.type='about' AND e.dst_kind='entity' "
             f"AND e.dst_id IN ({ph}) "
@@ -1106,21 +1229,64 @@ class KG:
                 "contradictions": contradictions,
                 "work_items": [dict(r) for r in work]}
 
+    def observation_family(self, oid: str) -> list[str]:
+        """[oid] + atomic children split from it (G4). A bundled
+        observation and its children are one claim family: humans
+        resolve families, the graph invalidates only the children
+        that actually contradicted."""
+        kids = [r[0] for r in self.db.execute(
+            "SELECT id FROM observations WHERE parent_id=? ORDER BY id",
+            (oid,))]
+        return [oid] + kids
+
     def resolve_contradiction(self, winner_id: str, loser_id: str,
                               resolved_by: str = "human", at: str | None = None) -> dict:
         """Resolve a flagged contradiction. The loser is invalidated, not
         deleted: its valid_until closes at `at`, the contradicts edge
         closes too, carrying the resolution record in its evidence
         (winner/loser/resolved_by/at — no separate supersedes edge). Open work
-        justified by the loser is abandoned with a reason edge from the
-        winner; work justified by the winner that was blocked on this
-        contradiction has that precondition lifted."""
+        justified only by invalidated claims is abandoned with a reason
+        edge from the winner; work justified by the winner that was
+        blocked on this contradiction has that precondition lifted.
+
+        Family-aware (G4): winner/loser may name bundled parents.
+        Only loser-family children participating in a live contradicts
+        edge against the winner family are invalidated — true factual
+        siblings bundled with a losing keep-claim survive."""
         at = at or self.now()
-        edge = self.db.execute(
-            "SELECT id FROM edges WHERE type='contradicts' AND valid_until IS NULL "
-            "AND ((src_id=? AND dst_id=?) OR (src_id=? AND dst_id=?))",
-            (winner_id, loser_id, loser_id, winner_id)).fetchone()
-        if not edge:
+        fam_w = self.observation_family(winner_id)
+        fam_l = self.observation_family(loser_id)
+        ph_w = ",".join("?" * len(fam_w))
+        ph_l = ",".join("?" * len(fam_l))
+        edges = self.db.execute(
+            "SELECT id,src_id,dst_id,evidence FROM edges "
+            "WHERE type='contradicts' AND valid_until IS NULL AND "
+            f"((src_id IN ({ph_w}) AND dst_id IN ({ph_l})) OR "
+            f"(src_id IN ({ph_l}) AND dst_id IN ({ph_w})))",
+            (*fam_w, *fam_l, *fam_l, *fam_w)).fetchall()
+        if edges:
+            loser_nodes = sorted({e["src_id"] if e["src_id"] in fam_l
+                                  else e["dst_id"] for e in edges})
+            winner_nodes = sorted({e["src_id"] if e["src_id"] in fam_w
+                                   else e["dst_id"] for e in edges})
+            # The human resolved family vs family: normative sibling
+            # claims in the losing bundle ("do not remove it" next
+            # to the edged keep-claim) lose too, or the textual
+            # dispute guard keeps work blocked after resolution.
+            # Factual siblings survive — that is the point of G4.
+            normative = ("keep", "kept", "do not remove",
+                         "not be removed", "must not", "indefinitely")
+            for node in fam_l:
+                if node in loser_nodes:
+                    continue
+                r = self.db.execute(
+                    "SELECT text,status FROM observations WHERE id=?",
+                    (node,)).fetchone()
+                if r and r[1] == "active" and any(
+                        m in r[0].lower() for m in normative):
+                    loser_nodes.append(node)
+            loser_nodes.sort()
+        else:
             # Textual dispute: judge missed the contradiction (bundled
             # claims / prompt variance) but a human resolution still
             # needs a path. Allow when both observations exist and the
@@ -1134,57 +1300,90 @@ class KG:
             if not loser or not winner or loser[0] != "active":
                 raise ValueError(
                     f"no live contradicts edge between {winner_id} and {loser_id}")
-        self.db.execute("UPDATE observations SET valid_until=?, status='invalidated' "
-                        "WHERE id=?", (at, loser_id))
-        ev_row = (self.db.execute("SELECT evidence FROM edges WHERE id=?",
-                                  (edge["id"],)).fetchone()
-                  if edge else None)
-        try:
-            ev = json.loads(ev_row["evidence"] or "{}")
-        except (ValueError, TypeError):
-            ev = {}
-        ev["resolution"] = {"winner": winner_id, "loser": loser_id,
-                            "resolved_by": resolved_by, "resolved_at": at}
-        if edge:
+            loser_nodes, winner_nodes = [loser_id], [winner_id]
+        for node in loser_nodes:
+            self.db.execute(
+                "UPDATE observations SET valid_until=?, "
+                "status='invalidated' WHERE id=?", (at, node))
+        for e in edges:
+            try:
+                ev = json.loads(e["evidence"] or "{}")
+            except (ValueError, TypeError):
+                ev = {}
+            ev["resolution"] = {"winner": winner_id, "loser": loser_id,
+                                "resolved_by": resolved_by,
+                                "resolved_at": at}
             self.db.execute(
                 "UPDATE edges SET valid_until=?, evidence=? WHERE id=?",
-                (at, json.dumps(ev), edge["id"]))
-        # The loser may contradict several claims; invalidating it
-        # closes every live contradicts edge touching it.
-        self.db.execute(
-            "UPDATE edges SET valid_until=? WHERE type='contradicts' "
-            "AND valid_until IS NULL AND (src_id=? OR dst_id=?)",
-            (at, loser_id, loser_id))
+                (at, json.dumps(ev), e["id"]))
+        # An invalidated claim may contradict several claims;
+        # invalidating it closes every live contradicts edge touching it.
+        for node in loser_nodes:
+            self.db.execute(
+                "UPDATE edges SET valid_until=? WHERE type='contradicts' "
+                "AND valid_until IS NULL AND (src_id=? OR dst_id=?)",
+                (at, node, node))
         self.db.commit()
         abandoned, unblocked = [], []
+        # Abandon open work whose justification is now entirely
+        # inactive. Work also justified by a surviving sibling claim
+        # (G4) or another live claim is not abandoned.
+        ph_loser = ",".join("?" * len(loser_nodes))
+        for w in self.db.execute(
+                "SELECT w.id,w.status FROM work_items w "
+                "JOIN edges e ON e.type='justifies' "
+                "AND e.dst_kind='work_item' AND e.dst_id=w.id "
+                f"WHERE e.src_id IN ({ph_loser}) AND w.status IN "
+                "('proposed','ready','blocked')",
+                loser_nodes).fetchall():
+            justifying = [r[0] for r in self.db.execute(
+                "SELECT src_id FROM edges WHERE type='justifies' "
+                "AND dst_id=?", (w["id"],))]
+            statuses = {r[0]: r[1] for r in self.db.execute(
+                "SELECT id,status FROM observations WHERE id IN (%s)"
+                % ",".join("?" * len(justifying)), justifying)} \
+                if justifying else {}
+            # Group by family: a factual sibling inside the losing
+            # bundle does not keep loser-justified work alive; an
+            # independent active justifier from another family does.
+            if justifying and all(
+                    j in fam_l or statuses.get(j) != "active"
+                    for j in justifying):
+                self.set_work_status(w["id"], "abandoned",
+                                     resolution_obs_id=winner_id)
+                self.add_edge(
+                    "observation", winner_nodes[0], "work_item", w["id"],
+                    "affects", resolved_by, 1.0,
+                    {"effect": "abandoned",
+                     "reason": f"justifying observation(s) "
+                               f"{loser_nodes} invalidated"},
+                    valid_from=at)
+                abandoned.append(w["id"])
+        ph_winner = ",".join("?" * len(winner_nodes + [winner_id]))
         for w in self.db.execute(
                 "SELECT w.id,w.status,w.preconditions FROM work_items w "
-                "JOIN edges e ON e.type='justifies' AND e.dst_kind='work_item' "
-                "AND e.dst_id=w.id WHERE e.src_id=? AND w.status IN "
-                "('proposed','ready','blocked')", (loser_id,)).fetchall():
-            self.set_work_status(w["id"], "abandoned", resolution_obs_id=winner_id)
-            self.add_edge("observation", winner_id, "work_item", w["id"],
-                          "affects", resolved_by, 1.0,
-                          {"effect": "abandoned",
-                           "reason": f"justifying observation {loser_id} invalidated"},
-                          valid_from=at)
-            abandoned.append(w["id"])
-        for w in self.db.execute(
-                "SELECT w.id,w.status,w.preconditions FROM work_items w "
-                "JOIN edges e ON e.type='justifies' AND e.dst_kind='work_item' "
-                "AND e.dst_id=w.id WHERE e.src_id=?", (winner_id,)).fetchall():
+                "JOIN edges e ON e.type='justifies' "
+                "AND e.dst_kind='work_item' AND e.dst_id=w.id "
+                f"WHERE e.src_id IN ({ph_winner})",
+                winner_nodes + [winner_id]).fetchall():
             pre = json.loads(w["preconditions"] or "[]")
-            kept = [x for x in pre if not (x.get("kind") == "contradiction"
-                    and {x.get("observation"), x.get("with")} == {winner_id, loser_id})]
+            kept = [x for x in pre if not (
+                x.get("kind") == "contradiction"
+                and ({x.get("observation"), x.get("with")}
+                     & set(loser_nodes))
+                and ({x.get("observation"), x.get("with"), None}
+                     & (set(fam_w) | {None})))]
             if len(kept) != len(pre):
-                self.db.execute("UPDATE work_items SET preconditions=? WHERE id=?",
-                                (json.dumps(kept), w["id"]))
+                self.db.execute(
+                    "UPDATE work_items SET preconditions=? WHERE id=?",
+                    (json.dumps(kept), w["id"]))
                 self.db.commit()
                 if w["status"] == "blocked" and not kept:
                     self.set_work_status(w["id"], "ready")
                 unblocked.append(w["id"])
         return {"winner": winner_id, "loser": loser_id, "resolved_at": at,
-                "loser_valid_until": at, "work_abandoned": abandoned,
+                "loser_valid_until": at, "invalidated": loser_nodes,
+                "work_abandoned": abandoned,
                 "work_unblocked": unblocked}
 
     # -- hybrid search (embeddings + BM25, reciprocal rank fusion) ---------
@@ -1196,6 +1395,13 @@ class KG:
                 # Current-state search: duplicate/invalidated/stale/
                 # superseded claims are history, not present belief.
                 sql += " WHERE status='active'"
+            else:
+                # Historical/audit search returns observations as
+                # written: split parents, not their atomic children
+                # (children crowd the parent out of top-k; Local model
+                # 2026-12-29 day-30). Claim-level history stays in
+                # the DB / family views.
+                sql += " WHERE parent_id IS NULL"
             for r in self.db.execute(sql):
                 docs.append(("observation", r["id"], r["text"], r["embedding"],
                              r["status"]))
@@ -1341,6 +1547,10 @@ class KG:
             out[t] = self.db.execute(f"SELECT COUNT(*) c FROM {t}").fetchone()["c"]
         out["work_by_status"] = {r["status"]: r["c"] for r in self.db.execute(
             "SELECT status, COUNT(*) c FROM work_items GROUP BY status")}
+        out["observations_by_status"] = {
+            r["status"]: r["c"] for r in self.db.execute(
+                "SELECT status, COUNT(*) c FROM observations "
+                "GROUP BY status")}
         out["edges_by_type"] = {r["type"]: r["c"] for r in self.db.execute(
             "SELECT type, COUNT(*) c FROM edges GROUP BY type")}
         return out
@@ -1351,7 +1561,7 @@ class KG:
             return [dict(r) for r in self.db.execute(sql).fetchall()]
 
         ents = rows("SELECT id,kind,name,description,canonical_id,source FROM entities")
-        obs = rows("SELECT id,text,author,author_kind,status,canonical_id,created_at,valid_from,valid_until "
+        obs = rows("SELECT id,text,author,author_kind,status,canonical_id,created_at,valid_from,valid_until,parent_id,split_state "
                    "FROM observations")
         work = rows("SELECT id,type,title,description,status,claimer,preconditions,entity_id,"
                     "created_by FROM work_items")
@@ -1480,17 +1690,28 @@ def _pair_hash(kind, a_id, b_id, a_text, b_text, judge_name):
 
 
 class Sweep:
-    def __init__(self, kg: KG, judge, top_k=6, floor=0.35, entity_floor=0.55,
-                 today=None, run_id=None):
+    # floor: shortlist similarity threshold, embedder-calibrated.
+    # 0.6 for semantic embedders, calibrated on the local-model+BGE-M3
+    # 2026-12-29 longitudinal run: every duplicate verdict had
+    # sim >= 0.726 and every contradicts >= 0.617, while pairs below
+    # 0.6 were 11/18 unrelated and 7/18 related (related edges are
+    # descriptive; no code branches on them). The old 0.35 floor
+    # paid 158 judge calls for 26 actionable verdicts. The hash test
+    # embedder's sparse sims need the old 0.35.
+    def __init__(self, kg: KG, judge, top_k=6, floor=None,
+                 entity_floor=0.55, today=None, run_id=None):
         self.kg = kg
         self.judge = judge
         self.top_k = top_k
+        if floor is None:
+            floor = 0.35 if "hash" in (kg.embedder.name or "") else 0.6
         self.floor = floor
         self.entity_floor = entity_floor
         self.today = today or datetime.now(timezone.utc).date().isoformat()
         self.run_id = run_id or f"sweep-{int(time.time())}"
         self.decisions = []
         self.judged_pairs = []  # (kind, a_id, b_id, verdict, from_cache)
+        self.splitter_calls = 0
         # Sweep date drives the graph clock: all writes this sweep make
         # carry simulated time when a simulation provides `today`.
         if today:
@@ -1601,6 +1822,7 @@ class Sweep:
         self.judge.start()
         try:
             lifecycle = self._lifecycle_pass()
+            split = self._split_pass()
             linked = self._link_unlinked_pass()
             expired = self._expire_claims()
             cand = self._observation_pass()
@@ -1622,8 +1844,10 @@ class Sweep:
             "shortlists": cand["neighbors"],
             "decisions": self.decisions,
             "judge_calls": getattr(self.judge, "calls", 0) - calls0,
+            "splitter_calls": self.splitter_calls,
             "parse_failures": getattr(self.judge, "parse_failures", 0) - fails0,
-            "lifecycle": lifecycle, "linked_observations": linked,
+            "lifecycle": lifecycle, "split_observations": split,
+            "linked_observations": linked,
             "claims_expired": expired,
             "derived_work": derived, "contradiction_blocked": blocked,
             "transitions": transitions,
@@ -1690,37 +1914,267 @@ class Sweep:
                     self.log("stale_observation_suppressed", actions[-1])
         return actions
 
+    def _split_pass(self):
+        """G4 claim decomposition: bundled observations are split into
+        atomic child claims before linking/judging/derivation, so
+        dedup, contradiction, temporal supersession, and resolution
+        all operate at claim granularity with the existing machinery.
+
+        Why sweep-time, not write-time: the write path stays cheap
+        (embed + store, no model); decomposition is garbage
+        collection, like dedup. Why materialized children, not
+        pairwise sub-claim verdicts: a partial contradiction must be
+        resolvable without invalidating true sibling claims, which
+        requires the sub-claims to be nodes.
+
+        Children inherit author, provenance (+split_from), about and
+        justifies edges, and the parent's created_at (claim date —
+        temporal semantics are about when the claim was made, not
+        when it was split). The parent closes as status='split' with
+        valid_until=now; nothing is deleted and the split_from
+        descriptive edge keeps the family visible in the graph.
+        Split-checked observations are marked, so no-change sweeps
+        pay zero splitter calls. Splitter failure is bounded-retry
+        (2 attempts, then marked atomic and logged loudly), mirroring
+        judge parse-failure handling."""
+        split = []
+        splitter = getattr(self.judge, "split_claims", None)
+        if splitter is None:
+            return split
+        rows = self.kg.db.execute(
+            "SELECT * FROM observations WHERE status='active' "
+            "AND split_state IS NULL AND parent_id IS NULL "
+            "ORDER BY created_at,id").fetchall()
+        for o in rows:
+            about = [r[0] for r in self.kg.db.execute(
+                "SELECT dst_id FROM edges WHERE src_kind='observation' "
+                "AND src_id=? AND type='about' AND dst_kind='entity'",
+                (o["id"],))]
+            if about and all(
+                    self.kg.entity_state(e)["state"] == "removed"
+                    for e in about):
+                # Historical record about a tombstoned entity:
+                # atomicity no longer matters, do not pay to split.
+                self.kg.db.execute(
+                    "UPDATE observations SET split_state='atomic' "
+                    "WHERE id=?", (o["id"],))
+                self.kg.db.commit()
+                continue
+            self.splitter_calls += 1
+            try:
+                res = splitter(o["text"])
+            except Exception as e:
+                # Splitter endpoint failure: fail soft per
+                # observation, never mark checked on an error.
+                res = {"claims": None, "parse_failure": True,
+                       "raw": f"splitter error: {e}"}
+                self.log("splitter_error", {"observation": o["id"],
+                                            "error": str(e)})
+            claims = (validate_claims(o["text"], res["claims"])
+                      if res.get("claims") else None)
+            if claims is None:
+                attempts = (o["split_attempts"] or 0) + 1
+                if attempts >= 2:
+                    self.kg.db.execute(
+                        "UPDATE observations SET split_state='atomic', "
+                        "split_attempts=? WHERE id=?",
+                        (attempts, o["id"]))
+                    self.kg.db.commit()
+                    self.log("split_failed_giving_up",
+                             {"observation": o["id"],
+                              "attempts": attempts})
+                else:
+                    self.kg.db.execute(
+                        "UPDATE observations SET split_attempts=? "
+                        "WHERE id=?", (attempts, o["id"]))
+                    self.kg.db.commit()
+                    self.log("split_failed_retry",
+                             {"observation": o["id"],
+                              "attempts": attempts})
+                continue
+            if len(claims) == 1:
+                # Already atomic. Keep the original text verbatim;
+                # never silently rewrite a claim.
+                self.kg.db.execute(
+                    "UPDATE observations SET split_state='atomic' "
+                    "WHERE id=?", (o["id"],))
+                self.kg.db.commit()
+                continue
+            try:
+                prov = json.loads(o["provenance"] or "{}")
+            except (ValueError, TypeError):
+                prov = {}
+            child_ids = []
+            for i, claim in enumerate(claims, 1):
+                cid = f"{o['id']}#{i}"
+                child_prov = {**prov, "split_from": o["id"],
+                              "split_by": self.judge.name,
+                              "split_run": self.run_id}
+                self.kg.db.execute(
+                    "INSERT OR REPLACE INTO observations(id,text,author,"
+                    "author_kind,provenance,embedding,embedding_model,"
+                    "canonical_id,status,created_at,valid_from,"
+                    "parent_id,split_state,split_attempts) "
+                    "VALUES(?,?,?,?,?,?,?,NULL,'active',?,?,?,?,0)",
+                    (cid, claim, o["author"], o["author_kind"],
+                     json.dumps(child_prov), self.kg._embed(claim),
+                     self.kg.embedder.name, o["created_at"],
+                     self.now(), o["id"], "atomic"))
+                child_ids.append(cid)
+            self.kg.db.commit()
+            for cid in child_ids:
+                for ent in about:
+                    self.kg.add_edge(
+                        "observation", cid, "entity", ent, "about",
+                        o["author"], 1.0,
+                        {"inherited_from_split": o["id"],
+                         "run": self.run_id},
+                        valid_from=o["created_at"])
+                self.kg.add_edge(
+                    "observation", cid, "observation", o["id"],
+                    "split_from", f"sweep:{self.judge.name}", 1.0,
+                    {"run": self.run_id}, valid_from=self.now())
+            # Work justified by the bundle is justified by its claims.
+            for w in self.kg.db.execute(
+                    "SELECT dst_id FROM edges WHERE type='justifies' "
+                    "AND src_id=?", (o["id"],)).fetchall():
+                for cid in child_ids:
+                    self.kg.add_edge(
+                        "observation", cid, "work_item", w[0],
+                        "justifies", f"sweep:{self.judge.name}", 1.0,
+                        {"inherited_from_split": o["id"],
+                         "run": self.run_id},
+                        valid_from=self.now())
+            # Contradictions against the bundle close and re-form at
+            # claim level in this sweep's observation pass; inheriting
+            # them onto every child would block on the wrong claim.
+            for e in self.kg.db.execute(
+                    "SELECT id,evidence FROM edges WHERE "
+                    "type='contradicts' AND valid_until IS NULL AND "
+                    "(src_id=? OR dst_id=?)",
+                    (o["id"], o["id"])).fetchall():
+                try:
+                    ev = json.loads(e["evidence"] or "{}")
+                except (ValueError, TypeError):
+                    ev = {}
+                ev["split_superseded"] = {"parent": o["id"],
+                                          "children": child_ids,
+                                          "at": self.now()}
+                self.kg.db.execute(
+                    "UPDATE edges SET valid_until=?, evidence=? "
+                    "WHERE id=?", (self.now(), json.dumps(ev), e["id"]))
+            self.kg.db.execute(
+                "UPDATE observations SET status='split', "
+                "split_state='split', valid_until=? WHERE id=?",
+                (self.now(), o["id"]))
+            self.kg.db.commit()
+            rec = {"observation": o["id"], "children": child_ids,
+                   "claims": claims}
+            split.append(rec)
+            self.log("observation_split", rec)
+        return split
+
     def _link_unlinked_pass(self):
         """G2: link unlinked active observations to entities they name.
         Deterministic identifier lane first (entity id suffix / name
         appears verbatim in the claim); that is the common explorer
-        failure mode and needs no inference."""
+        failure mode and needs no inference. Claims that refer to an
+        entity only by description ("the old discount column") go
+        through the fuzzy lane: embedding shortlist + judge verdict,
+        cached like every other judge pair so repeat sweeps are free."""
         linked = []
         entities = self.kg.db.execute(
             "SELECT id,name FROM entities WHERE canonical_id IS NULL"
         ).fetchall()
+        # Identifier lane runs over ALL active claims, not only
+        # unlinked ones: a claim linked to the reader service but
+        # naming the field verbatim must also link to the field, or
+        # derivation never sees the reader claim and field-removal
+        # work goes ready while still read (Local model full sim
+        # 2026-12-29: legacy_user_id ready, billing still reading).
+        # Only distinctive identifiers (underscore/hyphen) qualify
+        # for this widening; generic names stay unlinked-lane only.
+        existing = {}
+        for r in self.kg.db.execute(
+                "SELECT src_id,dst_id FROM edges WHERE "
+                "src_kind='observation' AND type='about'"):
+            existing.setdefault(r[0], set()).add(r[1])
         for o in self.kg.db.execute(
                 "SELECT id,text,author FROM observations "
-                "WHERE status='active' AND id NOT IN "
-                "(SELECT src_id FROM edges WHERE type='about' "
-                "AND src_kind='observation')").fetchall():
+                "WHERE status='active'").fetchall():
             text = o["text"].lower()
+            already = existing.get(o["id"], set())
             for e in entities:
+                if e["id"] in already:
+                    continue
                 suffix = e["id"].split(":", 1)[-1].lower()
-                name = (e["name"] or "").lower()
                 ident = suffix.split(".")[-1]
-                if ident and len(ident) >= 4 and ident in text:
+                if not ident or len(ident) < 4 or ident not in text:
+                    continue
+                if already and "_" not in ident and "-" not in ident:
+                    continue
+                if self.kg.add_edge(
+                        "observation", o["id"], "entity", e["id"],
+                        "about", "sweep:linking", 0.9,
+                        {"how": "identifier match",
+                         "identifier": ident, "run": self.run_id},
+                        valid_from=self.today):
+                    linked.append({"observation": o["id"],
+                                   "entity": e["id"],
+                                   "identifier": ident})
+                    self.log("observation_linked", linked[-1])
+                if not already:
+                    break
+        # Fuzzy lane (G2, 2026-12-29): still-unlinked claims get an
+        # embedding shortlist of candidate entities and a judge
+        # verdict per candidate. Link only the best confident match;
+        # a wrong link partitions dedup wrongly, so no_link is the
+        # safe default and the decoy case must stay unlinked.
+        import numpy as np
+
+        ent_rows = self.kg.db.execute(
+            "SELECT id,kind,name,description,embedding FROM entities "
+            "WHERE canonical_id IS NULL AND embedding IS NOT NULL"
+        ).fetchall()
+        if ent_rows:
+            ent_mat = np.stack([blob_to_vec(r["embedding"])
+                                for r in ent_rows])
+            for o in self.kg.db.execute(
+                    "SELECT id,text,embedding FROM observations "
+                    "WHERE status='active' AND embedding IS NOT NULL "
+                    "AND id NOT IN (SELECT src_id FROM edges "
+                    "WHERE type='about' AND src_kind='observation')"
+                    ).fetchall():
+                sims = ent_mat @ blob_to_vec(o["embedding"])
+                order = [int(i) for i in sims.argsort()[::-1][:3]
+                         if float(sims[i]) >= 0.25]
+                best = None
+                for i in order:
+                    e = ent_rows[i]
+                    v = self.judge_pair(
+                        "entity_link", o["id"], e["id"], o["text"],
+                        f"{e['kind']}: {e['name']}. {e['description']}")
+                    if (v["verdict"] == "link"
+                            and v["confidence"] >= 0.6
+                            and (best is None
+                                 or v["confidence"] > best[0])):
+                        best = (v["confidence"], e["id"],
+                                round(float(sims[i]), 3),
+                                v.get("reason", ""))
+                if best:
+                    conf, eid, sim, reason = best
                     if self.kg.add_edge(
-                            "observation", o["id"], "entity", e["id"],
-                            "about", "sweep:linking", 0.9,
-                            {"how": "identifier match",
-                             "identifier": ident, "run": self.run_id},
+                            "observation", o["id"], "entity", eid,
+                            "about", "sweep:linking-fuzzy", conf,
+                            {"how": "fuzzy judge link",
+                             "similarity": sim, "reason": reason,
+                             "run": self.run_id},
                             valid_from=self.today):
                         linked.append({"observation": o["id"],
-                                       "entity": e["id"],
-                                       "identifier": ident})
-                        self.log("observation_linked", linked[-1])
-                    break
+                                       "entity": eid, "how": "fuzzy",
+                                       "similarity": sim,
+                                       "confidence": conf})
+                        self.log("observation_linked_fuzzy", linked[-1])
         return linked
 
     def _expire_claims(self):
@@ -1749,13 +2203,53 @@ class Sweep:
         rows = [(r["id"], f"[observed {(r['created_at'] or '')[:10]}] "
                  + r["text"], r["embedding"])
                 for r in self.kg.db.execute(
-                    "SELECT id,text,embedding,created_at FROM observations "
+                    "SELECT id,text,embedding,created_at,parent_id "
+                    "FROM observations "
                     "WHERE status='active' ORDER BY id")]
         text_of = {r[0]: r[1] for r in rows}
+        parent_of = {r["id"]: r["parent_id"] for r in self.kg.db.execute(
+            "SELECT id,parent_id FROM observations")}
         pairs, neighbors = self.shortlist_pairs(rows, self.floor)
+        # Sibling claims split from one bundled observation are
+        # coherent by construction (one author, one source): never
+        # judge them against each other. Local model 2026-12-29: the
+        # day-60 bundle's "deprecated again" child was judged to
+        # contradict its own "reintroduced" sibling, and the
+        # resulting contradiction precondition blocked the fresh
+        # removal work past its migration (days 75/80).
+        pairs = {(a, b, s) for a, b, s in pairs
+                 if not (parent_of.get(a)
+                         and parent_of.get(a) == parent_of.get(b))}
+        # Entity links partition dedup (design rule, enforced
+        # 2026-12-29): claims about disjoint canonical entities are
+        # never duplicates or contradictions of each other, however
+        # templated their wording ("X is deprecated, superseded by Y"
+        # for two different fields merged under the stub judge and
+        # silently ate the second field's derivation). Unlinked
+        # claims still pair against everything.
+        about = {}
+        for r in self.kg.db.execute(
+                "SELECT src_id,dst_id FROM edges WHERE "
+                "src_kind='observation' AND type='about' "
+                "AND dst_kind='entity'"):
+            about.setdefault(r[0], set()).add(
+                self.kg.canonical_entity_id(r[1]))
+        pairs = {(a, b, s) for a, b, s in pairs
+                 if not about.get(a) or not about.get(b)
+                 or about[a] & about[b]}
         for a, b, sim in sorted(pairs):
             v = self.judge_pair("observation", a, b, text_of[a], text_of[b])
             verdict, conf = v["verdict"], v["confidence"]
+            if verdict == "duplicate" and (
+                    self._is_normative(text_of[a])
+                    != self._is_normative(text_of[b])):
+                # A keep/do-not-remove recommendation is never a
+                # duplicate of a factual claim, however similar the
+                # wording: merging it away silently deletes the
+                # normative position (Local model 2026-12-29: day-12
+                # "Do not remove..., billing audit still reads it"
+                # merged into the factual billing-reads claim).
+                verdict = "related"
             if verdict == "duplicate":
                 # Canonical = earlier observation (by created_at, then id).
                 ca = self.kg.db.execute(
@@ -1797,7 +2291,12 @@ class Sweep:
                      "reintroduced", "no longer exists", "removed",
                      "reads again", "back to")
     _NORMATIVE = ("keep", "do not remove", "must not", "indefinitely",
-                  "should not")
+                  "should not", "not be removed", "never remove")
+
+    @classmethod
+    def _is_normative(cls, text):
+        t = text.lower()
+        return any(m in t for m in cls._NORMATIVE)
 
     def _temporal_supersession(self, a, b) -> bool:
         """A later state-change claim superseding an earlier state
@@ -1818,6 +2317,13 @@ class Sweep:
         earlier, later = (a, b) if da < db else (b, a)
         etext, ltext = rows[earlier][0], rows[later][0]
         if any(m in etext for m in self._NORMATIVE):
+            return False
+        # A normative later claim ("should not be removed") is a
+        # recommendation, not a state change — its "removed" must
+        # not supersede the removal claim it opposes (2026-12-29
+        # G4 sim: claim-level contradicts verdict swallowed here).
+        if any(m in ltext for m in self._NORMATIVE) or \
+                "not be removed" in ltext:
             return False
         if not any(m in ltext for m in self._STATE_CHANGE):
             return False
@@ -2035,9 +2541,27 @@ class Sweep:
                     "AND e.kind='service'", (o["id"],)).fetchone()
                 pre = []
                 status = "proposed"
-                if not svc and any(m in o["text"].lower() for m in (
-                        "still read", "still reads", "remaining reader",
-                        "pending migration", "still keys")):
+                # Reader evidence may live in a SEPARATE claim about
+                # the field (claim splitting makes this the norm:
+                # "deprecated" and "billing still reads it" are
+                # siblings/neighbors, not one observation). Scan all
+                # active claims about the field, not just this one
+                # (Local model full sim 2026-12-29).
+                reader_markers = ("still read", "still reads",
+                                  "remaining reader", "only reader",
+                                  "pending migration", "still keys",
+                                  "still consumed")
+                reader_elsewhere = any(
+                    any(m in r[0].lower() for m in reader_markers)
+                    for r in self.kg.db.execute(
+                        "SELECT o2.text FROM observations o2 "
+                        "JOIN edges ed ON ed.src_kind='observation' "
+                        "AND ed.src_id=o2.id AND ed.type='about' "
+                        "AND ed.dst_id=? WHERE o2.status='active'",
+                        (e["id"],)))
+                if not svc and (reader_elsewhere or any(
+                        m in o["text"].lower()
+                        for m in reader_markers)):
                     # Reader named in text but not linked as a service
                     # entity (full sim 2026-12-28: legacy_user_id work
                     # went ready while billing still read it).
@@ -2406,7 +2930,7 @@ def main(argv=None):
     p = sub.add_parser("sweep")
     p.add_argument("--judge", default="local", choices=["local", "stub"])
     p.add_argument("--top-k", type=int, default=6)
-    p.add_argument("--floor", type=float, default=0.35)
+    p.add_argument("--floor", type=float, default=None)
     p.add_argument("--today", default=datetime.now(timezone.utc).date().isoformat())
 
     sub.add_parser("stats")

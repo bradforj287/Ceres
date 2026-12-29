@@ -33,17 +33,36 @@ def pair_key(a, b):
 
 
 def score(kg, gt, sweep_summaries):
+    # G4: ground truth labels bundled parents; judging now happens
+    # between atomic children. Map judged pairs back to family roots
+    # (a root pair can carry several child verdicts: one sub-claim
+    # duplicates, another contradicts).
+    parent_of = {r[0]: r[1] for r in kg.db.execute(
+        "SELECT id,parent_id FROM observations "
+        "WHERE parent_id IS NOT NULL")}
+
+    def root(oid):
+        return parent_of.get(oid, oid)
+
     judged = {}
     for r in kg.db.execute(
             "SELECT kind,a_id,b_id,verdict,latency_s FROM judge_cache"):
-        judged[(r["kind"],) + pair_key(r["a_id"], r["b_id"])] = r["verdict"]
+        if r["kind"] == "observation":
+            key = (r["kind"],) + pair_key(root(r["a_id"]),
+                                          root(r["b_id"]))
+            if key[1] == key[2]:
+                continue  # sibling claims within one bundle
+            judged.setdefault(key, set()).add(r["verdict"])
+        else:
+            judged[(r["kind"],) + pair_key(r["a_id"], r["b_id"])] = \
+                {r["verdict"]}
     lat = [r[0] for r in kg.db.execute(
         "SELECT latency_s FROM judge_cache WHERE latency_s>0")]
 
     def pr(cls, gt_pairs):
         gt_set = {pair_key(a, b) for a, b in gt_pairs}
         pred = {k[1:] for k, v in judged.items()
-                if k[0] == "observation" and v == cls}
+                if k[0] == "observation" and cls in v}
         tp = len(gt_set & pred)
         return {
             "tp": tp, "fp": len(pred - gt_set), "fn": len(gt_set - pred),
@@ -54,12 +73,16 @@ def score(kg, gt, sweep_summaries):
 
     # Candidate-generation recall: were true duplicate pairs in each other's
     # embedding shortlists (sweep 1)?
-    shortlists = sweep_summaries[0]["shortlists"]
+    shortlists = {}
+    for src, dsts in sweep_summaries[0]["shortlists"].items():
+        shortlists.setdefault(root(src), set()).update(
+            root(d) for d in dsts)
     cand_hits = 0
     for a, b in gt["duplicate_pairs"]:
         if b in shortlists.get(a, []) or a in shortlists.get(b, []):
             cand_hits += 1
-    ent_pred = {k[1:] for k, v in judged.items() if k[0] == "entity" and v in ("duplicate", "same_as")}
+    ent_pred = {k[1:] for k, v in judged.items()
+                if k[0] == "entity" and v & {"duplicate", "same_as"}}
     ent_gt = {pair_key(a, b) for a, b in gt["entity_duplicate_pairs"]}
 
     # Confusion over ground-truth-labeled observation pairs.
@@ -67,7 +90,9 @@ def score(kg, gt, sweep_summaries):
     for cls, pairs in (("duplicate", gt["duplicate_pairs"]),
                        ("contradicts", gt["contradicts_pairs"])):
         for a, b in pairs:
-            v = judged.get(("observation",) + pair_key(a, b), "not-judged")
+            vs = judged.get(("observation",) + pair_key(a, b))
+            v = cls if vs and cls in vs else (
+                sorted(vs)[0] if vs else "not-judged")
             confusion[f"{cls}->{v}"] = confusion.get(f"{cls}->{v}", 0) + 1
 
     return {
@@ -125,8 +150,11 @@ def feature_checks(embedder):
     Sweep(kg, StubJudge(), today="2026-12-19", run_id="feature-sweep").run()
     live = kg.db.execute("SELECT valid_from,valid_until FROM edges WHERE "
                          "type='contradicts'").fetchall()
-    check("contradiction flagged with valid_from", len(live) == 1 and
-          live[0]["valid_from"] == "2026-12-19" and live[0]["valid_until"] is None,
+    # G4: both seed claims are bundles; the shared factual sub-claim
+    # duplicate-merges and remove-vs-keep edges at claim level.
+    check("contradiction flagged with valid_from", len(live) >= 1 and
+          all(r["valid_from"] == "2026-12-19" and r["valid_until"] is None
+              for r in live),
           [dict(r) for r in live])
     check("work blocked on contradiction",
           work_status(kg, "work:remove-JK-9001") == "blocked",
@@ -134,20 +162,31 @@ def feature_checks(embedder):
     asof15 = [o["id"] for o in kg.observations_about("knob:JK-9001", as_of="2026-12-15")]
     asof20 = [o["id"] for o in kg.observations_about("knob:JK-9001", as_of="2026-12-20")]
     check("as_of 2026-12-15 sees only remove claim", asof15 == ["obs:co-remove"], asof15)
-    check("as_of 2026-12-20 sees both claims",
-          asof20 == ["obs:co-remove", "obs:co-keep"], asof20)
+    check("as_of 2026-12-20 sees both claim families",
+          set(kg.observation_family("obs:co-remove")[1:]) <= set(asof20)
+          and any(i.startswith("obs:co-keep#") for i in asof20), asof20)
     res = kg.resolve_contradiction("obs:co-keep", "obs:co-remove",
                                    resolved_by="human:maintainer", at="2026-12-21")
     loser = kg.db.execute("SELECT status,valid_until FROM observations "
                           "WHERE id='obs:co-remove'").fetchone()
-    check("loser invalidated not deleted",
-          loser["status"] == "invalidated" and loser["valid_until"] == "2026-12-21",
-          dict(loser))
+    check("loser family: normative claim invalidated, factual sibling "
+          "survives, nothing deleted",
+          loser["status"] == "split" and res["invalidated"]
+          and all(i.startswith("obs:co-remove#")
+                  for i in res["invalidated"])
+          and any(kg.db.execute(
+              "SELECT status FROM observations WHERE id=?", (i,)
+              ).fetchone()[0] == "active"
+              for i in kg.observation_family("obs:co-remove")[1:]
+              if i not in res["invalidated"]),
+          {"parent": dict(loser), "invalidated": res["invalidated"]})
     check("work justified by loser abandoned with reason",
           work_status(kg, "work:remove-JK-9001") == "abandoned" and
           res["work_abandoned"] == ["work:remove-JK-9001"], res)
     asof22 = [o["id"] for o in kg.observations_about("knob:JK-9001", as_of="2026-12-22")]
-    check("as_of after resolution sees only winner", asof22 == ["obs:co-keep"], asof22)
+    check("as_of after resolution sees winner, not losing claim",
+          any(i.startswith("obs:co-keep#") for i in asof22)
+          and not (set(res["invalidated"]) & set(asof22)), asof22)
     check("as_of during dispute still reconstructable",
           [o["id"] for o in kg.observations_about("knob:JK-9001", as_of="2026-12-20")]
           == asof20)
@@ -199,7 +238,7 @@ def main():
     ap.add_argument("--judge", default="local", choices=["local", "stub"])
     ap.add_argument("--model", default="BAAI/bge-m3")
     ap.add_argument("--db", default=os.path.join(HERE, "kg.db"))
-    ap.add_argument("--floor", type=float, default=0.35)
+    ap.add_argument("--floor", type=float, default=None)
     ap.add_argument("--top-k", type=int, default=6)
     a = ap.parse_args()
 

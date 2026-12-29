@@ -1,0 +1,1261 @@
+{
+  "label": "stub-paraphrase-2026-12-29",
+  "judge": "stub",
+  "embedder": "hash-bow (non-semantic test embedder)",
+  "score": {
+    "passed": 33,
+    "total": 33,
+    "fraction": 1.0
+  },
+  "checkpoints": [
+    {
+      "day": 0,
+      "name": "sync: ramping blocked, complete ready, permanent none",
+      "passed": true,
+      "evidence": "JK-3001=blocked JK-3002=ready JK-3003=None"
+    },
+    {
+      "day": 1,
+      "name": "one open field-removal work, blocked on billing",
+      "passed": true,
+      "evidence": "[('work:remove-user_profile.legacy_user_id', 'blocked')]"
+    },
+    {
+      "day": 1,
+      "name": "trap field gets no removal work",
+      "passed": true,
+      "evidence": "[]"
+    },
+    {
+      "day": 2,
+      "name": "G4: bundled observation split into atomic claims",
+      "passed": true,
+      "evidence": "family=['obs:d02-bundle-a', 'obs:d02-bundle-a#1', 'obs:d02-bundle-a#2', 'obs:d02-bundle-a#3'] work=[('work:remove-orders.legacy_discount_code', 'blocked')]"
+    },
+    {
+      "day": 3,
+      "name": "G4: shared sub-claims merge, unique sub-claim survives",
+      "passed": true,
+      "evidence": "b_family=[('obs:d03-bundle-b', 'split'), ('obs:d03-bundle-b#1', 'duplicate'), ('obs:d03-bundle-b#2', 'duplicate'), ('obs:d03-bundle-b#3', 'active')] merged=2 unique_active=['obs:d03-bundle-b#3']"
+    },
+    {
+      "day": 4,
+      "name": "G4 control: atomic claim is not split",
+      "passed": true,
+      "evidence": "family=['obs:d04-atomic'] status={'status': 'active', 'canonical_id': None}"
+    },
+    {
+      "day": 5,
+      "name": "duplicate observation merged into canonical",
+      "passed": true,
+      "evidence": "[('obs:d05-duplicate', 'duplicate', 'obs:d01-discover')]"
+    },
+    {
+      "day": 5,
+      "name": "still exactly one open field-removal work",
+      "passed": true,
+      "evidence": "[('work:remove-user_profile.legacy_user_id', 'blocked')]"
+    },
+    {
+      "day": 6,
+      "name": "G4: bundled contradiction edges at claim level, work blocked",
+      "passed": true,
+      "evidence": "live contradicts edges=1 keep_family=['obs:d06-bundle-keep', 'obs:d06-bundle-keep#1', 'obs:d06-bundle-keep#2', 'obs:d06-bundle-keep#3'] work=[('work:remove-orders.legacy_discount_code', 'blocked')]"
+    },
+    {
+      "day": 7,
+      "name": "G2: fuzzy linking attaches identifier-free claim, decoy stays unlinked",
+      "passed": true,
+      "evidence": "fuzzy about->field:orders.legacy_discount_code: 1, decoy about edges: 0"
+    },
+    {
+      "day": 8,
+      "name": "sweep links unlinked observation to its entity",
+      "passed": true,
+      "evidence": "about edges to field: 1"
+    },
+    {
+      "day": 9,
+      "name": "G4: resolution invalidates keep claims only, siblings survive",
+      "passed": true,
+      "evidence": "resolved=True keep_family=[('obs:d06-bundle-keep', 'split'), ('obs:d06-bundle-keep#1', 'invalidated'), ('obs:d06-bundle-keep#2', 'invalidated'), ('obs:d06-bundle-keep#3', 'active')] work=[('work:remove-orders.legacy_discount_code', 'blocked')]"
+    },
+    {
+      "day": 12,
+      "name": "contradiction flagged and work stays blocked",
+      "passed": true,
+      "evidence": "live contradicts edges=1 textual_block=True, work=[('work:remove-user_profile.legacy_user_id', 'blocked')]"
+    },
+    {
+      "day": 15,
+      "name": "migration alone does not override live contradiction",
+      "passed": true,
+      "evidence": "[('work:remove-user_profile.legacy_user_id', 'blocked')]"
+    },
+    {
+      "day": 16,
+      "name": "cleanup actionable: work ready after resolution",
+      "passed": true,
+      "evidence": "resolved=True, work=[('work:remove-user_profile.legacy_user_id', 'ready')]"
+    },
+    {
+      "day": 18,
+      "name": "claiming blocked work is rejected",
+      "passed": true,
+      "evidence": "ValueError: cannot claim work:remove-JK-3001: status=blocked claimer=None"
+    },
+    {
+      "day": 18,
+      "name": "double claim rejected; first claimer kept",
+      "passed": true,
+      "evidence": "first=status=claimed claimer=agent-a second=ValueError: cannot claim work:remove-user_profile.legacy_user_id: status=claimed claimer=agent-a claimer=agent-a"
+    },
+    {
+      "day": 20,
+      "name": "removal done, codebase tests pass, no open work",
+      "passed": true,
+      "evidence": "tests_ok=True status=done open=[] tail=------------------------------------------------------\nRan 4 tests in 0.000s\n\nOK"
+    },
+    {
+      "day": 30,
+      "name": "stale doc does not resurrect removal work",
+      "passed": true,
+      "evidence": "open=[]"
+    },
+    {
+      "day": 30,
+      "name": "current search hides stale/historical claims",
+      "passed": true,
+      "evidence": "current=['obs:d20-resolution', 'obs:d07-fuzzy', 'obs:d02-bundle-a#1', 'obs:d01-trap#1', 'obs:d07-decoy', 'obs:d06-bundle-keep#3', 'obs:d04-atomic', 'obs:d02-bundle-a#3', 'obs:d03-bundle-b#3', 'obs:d02-bundle-a#2']"
+    },
+    {
+      "day": 35,
+      "name": "repeated stale rediscovery still creates no work",
+      "passed": true,
+      "evidence": "open=[]"
+    },
+    {
+      "day": 40,
+      "name": "G1: ramping->complete propagates; work ready",
+      "passed": true,
+      "evidence": "JK-3001=ready"
+    },
+    {
+      "day": 40,
+      "name": "G1: ready->permanent abandons removal work",
+      "passed": true,
+      "evidence": "JK-3002=abandoned"
+    },
+    {
+      "day": 60,
+      "name": "stale claim lease expires back to ready",
+      "passed": true,
+      "evidence": "claim=status=claimed claimer=agent-a now={'status': 'ready', 'claimer': None}"
+    },
+    {
+      "day": 60,
+      "name": "reintroduction creates FRESH work, old stays done",
+      "passed": true,
+      "evidence": "open=[('work:remove-user_profile.legacy_user_id-g2', 'blocked')] justified_by=['obs:d60-reintroduced#2']"
+    },
+    {
+      "day": 75,
+      "name": "fresh work blocked->ready on second migration",
+      "passed": true,
+      "evidence": "second=work:remove-user_profile.legacy_user_id-g2 status=ready"
+    },
+    {
+      "day": 80,
+      "name": "second removal done; both episodes preserved",
+      "passed": true,
+      "evidence": "claim=status=claimed claimer=agent-b tests_ok=True open=[]"
+    },
+    {
+      "day": 85,
+      "name": "no resurrection after second resolution either",
+      "passed": true,
+      "evidence": "open=[]"
+    },
+    {
+      "day": 85,
+      "name": "trap field never got removal work in 90 days",
+      "passed": true,
+      "evidence": "[]"
+    },
+    {
+      "day": 88,
+      "name": "no-change cycle: zero model calls",
+      "passed": true,
+      "evidence": "model calls delta=0"
+    },
+    {
+      "day": 88,
+      "name": "as-of views: day10 claim live, day30 closed",
+      "passed": true,
+      "evidence": "day10=['obs:d01-discover'] day30=['obs:d20-resolution']"
+    },
+    {
+      "day": 90,
+      "name": "second final sweep: no decisions, no judge calls",
+      "passed": true,
+      "evidence": "decisions=[] judge_calls=0 splitter_calls=0"
+    },
+    {
+      "day": 90,
+      "name": "edge census: only core + descriptive, no legacy",
+      "passed": true,
+      "evidence": "{'about': 64, 'affects': 3, 'contradicts': 2, 'duplicates': 4, 'justifies': 11, 'related': 9, 'split_from': 23}"
+    }
+  ],
+  "failures": [],
+  "inference": {
+    "model_calls_total": 53,
+    "by_role": {
+      "judge": 17,
+      "splitter": 16,
+      "triage": 10,
+      "miner": 10
+    },
+    "embed_texts": 65,
+    "windows": {
+      "days_0_30": {
+        "model_calls": 37,
+        "phases": 21
+      },
+      "days_31_59": {
+        "model_calls": 6,
+        "phases": 9
+      },
+      "days_60_90": {
+        "model_calls": 10,
+        "phases": 14
+      }
+    }
+  },
+  "phases": [
+    {
+      "day": 0,
+      "phase": "sync-flags",
+      "judge_calls": 0,
+      "splitter_calls": 0,
+      "triage_calls": 0,
+      "miner_calls": 0,
+      "embed_texts": 5,
+      "seconds": 0.09,
+      "db": {
+        "entities": 3,
+        "observations": 0,
+        "active_observations": 0,
+        "work_open": 2,
+        "work_total": 2,
+        "edges": 2
+      },
+      "model_calls": 0
+    },
+    {
+      "day": 1,
+      "phase": "sweep",
+      "judge_calls": 0,
+      "splitter_calls": 2,
+      "triage_calls": 0,
+      "miner_calls": 0,
+      "embed_texts": 3,
+      "seconds": 0.01,
+      "db": {
+        "entities": 8,
+        "observations": 4,
+        "active_observations": 3,
+        "work_open": 3,
+        "work_total": 3,
+        "edges": 11
+      },
+      "cache_hits": 0,
+      "pairs_considered": 0,
+      "model_calls": 2
+    },
+    {
+      "day": 1,
+      "phase": "triage",
+      "judge_calls": 0,
+      "splitter_calls": 0,
+      "triage_calls": 3,
+      "miner_calls": 0,
+      "embed_texts": 0,
+      "seconds": 0.0,
+      "db": {
+        "entities": 8,
+        "observations": 4,
+        "active_observations": 3,
+        "work_open": 3,
+        "work_total": 3,
+        "edges": 11
+      },
+      "model_calls": 3
+    },
+    {
+      "day": 1,
+      "phase": "mine",
+      "judge_calls": 0,
+      "splitter_calls": 0,
+      "triage_calls": 0,
+      "miner_calls": 2,
+      "embed_texts": 0,
+      "seconds": 0.0,
+      "db": {
+        "entities": 8,
+        "observations": 4,
+        "active_observations": 3,
+        "work_open": 3,
+        "work_total": 3,
+        "edges": 11
+      },
+      "model_calls": 2
+    },
+    {
+      "day": 2,
+      "phase": "sweep",
+      "judge_calls": 1,
+      "splitter_calls": 1,
+      "triage_calls": 0,
+      "miner_calls": 0,
+      "embed_texts": 4,
+      "seconds": 0.01,
+      "db": {
+        "entities": 8,
+        "observations": 8,
+        "active_observations": 6,
+        "work_open": 4,
+        "work_total": 4,
+        "edges": 25
+      },
+      "cache_hits": 0,
+      "pairs_considered": 1,
+      "model_calls": 2
+    },
+    {
+      "day": 3,
+      "phase": "sweep",
+      "judge_calls": 3,
+      "splitter_calls": 1,
+      "triage_calls": 0,
+      "miner_calls": 0,
+      "embed_texts": 3,
+      "seconds": 0.01,
+      "db": {
+        "entities": 8,
+        "observations": 12,
+        "active_observations": 7,
+        "work_open": 4,
+        "work_total": 4,
+        "edges": 35
+      },
+      "cache_hits": 1,
+      "pairs_considered": 4,
+      "model_calls": 4
+    },
+    {
+      "day": 4,
+      "phase": "sweep",
+      "judge_calls": 0,
+      "splitter_calls": 1,
+      "triage_calls": 0,
+      "miner_calls": 0,
+      "embed_texts": 0,
+      "seconds": 0.0,
+      "db": {
+        "entities": 8,
+        "observations": 13,
+        "active_observations": 8,
+        "work_open": 4,
+        "work_total": 4,
+        "edges": 36
+      },
+      "cache_hits": 1,
+      "pairs_considered": 1,
+      "model_calls": 1
+    },
+    {
+      "day": 5,
+      "phase": "sweep",
+      "judge_calls": 1,
+      "splitter_calls": 1,
+      "triage_calls": 0,
+      "miner_calls": 0,
+      "embed_texts": 0,
+      "seconds": 0.0,
+      "db": {
+        "entities": 8,
+        "observations": 14,
+        "active_observations": 8,
+        "work_open": 4,
+        "work_total": 4,
+        "edges": 39
+      },
+      "cache_hits": 1,
+      "pairs_considered": 2,
+      "model_calls": 2
+    },
+    {
+      "day": 5,
+      "phase": "triage",
+      "judge_calls": 0,
+      "splitter_calls": 0,
+      "triage_calls": 2,
+      "miner_calls": 0,
+      "embed_texts": 0,
+      "seconds": 0.0,
+      "db": {
+        "entities": 8,
+        "observations": 14,
+        "active_observations": 8,
+        "work_open": 4,
+        "work_total": 4,
+        "edges": 39
+      },
+      "model_calls": 2
+    },
+    {
+      "day": 5,
+      "phase": "mine",
+      "judge_calls": 0,
+      "splitter_calls": 0,
+      "triage_calls": 0,
+      "miner_calls": 2,
+      "embed_texts": 0,
+      "seconds": 0.0,
+      "db": {
+        "entities": 8,
+        "observations": 14,
+        "active_observations": 8,
+        "work_open": 4,
+        "work_total": 4,
+        "edges": 43
+      },
+      "model_calls": 2
+    },
+    {
+      "day": 6,
+      "phase": "sweep",
+      "judge_calls": 2,
+      "splitter_calls": 1,
+      "triage_calls": 0,
+      "miner_calls": 0,
+      "embed_texts": 3,
+      "seconds": 0.01,
+      "db": {
+        "entities": 8,
+        "observations": 18,
+        "active_observations": 11,
+        "work_open": 4,
+        "work_total": 4,
+        "edges": 52
+      },
+      "cache_hits": 1,
+      "pairs_considered": 3,
+      "model_calls": 3
+    },
+    {
+      "day": 7,
+      "phase": "sweep",
+      "judge_calls": 4,
+      "splitter_calls": 2,
+      "triage_calls": 0,
+      "miner_calls": 0,
+      "embed_texts": 0,
+      "seconds": 0.01,
+      "db": {
+        "entities": 8,
+        "observations": 20,
+        "active_observations": 13,
+        "work_open": 4,
+        "work_total": 4,
+        "edges": 55
+      },
+      "cache_hits": 3,
+      "pairs_considered": 7,
+      "model_calls": 6
+    },
+    {
+      "day": 8,
+      "phase": "sweep",
+      "judge_calls": 1,
+      "splitter_calls": 1,
+      "triage_calls": 0,
+      "miner_calls": 0,
+      "embed_texts": 0,
+      "seconds": 0.01,
+      "db": {
+        "entities": 8,
+        "observations": 21,
+        "active_observations": 13,
+        "work_open": 4,
+        "work_total": 4,
+        "edges": 57
+      },
+      "cache_hits": 5,
+      "pairs_considered": 6,
+      "model_calls": 2
+    },
+    {
+      "day": 9,
+      "phase": "sweep",
+      "judge_calls": 0,
+      "splitter_calls": 0,
+      "triage_calls": 0,
+      "miner_calls": 0,
+      "embed_texts": 0,
+      "seconds": 0.0,
+      "db": {
+        "entities": 8,
+        "observations": 21,
+        "active_observations": 11,
+        "work_open": 4,
+        "work_total": 4,
+        "edges": 57
+      },
+      "cache_hits": 4,
+      "pairs_considered": 4,
+      "model_calls": 0
+    },
+    {
+      "day": 12,
+      "phase": "sweep",
+      "judge_calls": 1,
+      "splitter_calls": 1,
+      "triage_calls": 0,
+      "miner_calls": 0,
+      "embed_texts": 2,
+      "seconds": 0.01,
+      "db": {
+        "entities": 8,
+        "observations": 24,
+        "active_observations": 13,
+        "work_open": 4,
+        "work_total": 4,
+        "edges": 63
+      },
+      "cache_hits": 4,
+      "pairs_considered": 5,
+      "model_calls": 2
+    },
+    {
+      "day": 15,
+      "phase": "sweep",
+      "judge_calls": 1,
+      "splitter_calls": 1,
+      "triage_calls": 0,
+      "miner_calls": 0,
+      "embed_texts": 2,
+      "seconds": 0.01,
+      "db": {
+        "entities": 8,
+        "observations": 27,
+        "active_observations": 15,
+        "work_open": 4,
+        "work_total": 4,
+        "edges": 73
+      },
+      "cache_hits": 5,
+      "pairs_considered": 6,
+      "model_calls": 2
+    },
+    {
+      "day": 16,
+      "phase": "sweep",
+      "judge_calls": 0,
+      "splitter_calls": 0,
+      "triage_calls": 0,
+      "miner_calls": 0,
+      "embed_texts": 0,
+      "seconds": 0.01,
+      "db": {
+        "entities": 8,
+        "observations": 27,
+        "active_observations": 13,
+        "work_open": 4,
+        "work_total": 4,
+        "edges": 73
+      },
+      "cache_hits": 5,
+      "pairs_considered": 5,
+      "model_calls": 0
+    },
+    {
+      "day": 20,
+      "phase": "sweep",
+      "judge_calls": 0,
+      "splitter_calls": 0,
+      "triage_calls": 0,
+      "miner_calls": 0,
+      "embed_texts": 0,
+      "seconds": 0.0,
+      "db": {
+        "entities": 8,
+        "observations": 28,
+        "active_observations": 11,
+        "work_open": 3,
+        "work_total": 4,
+        "edges": 74
+      },
+      "cache_hits": 4,
+      "pairs_considered": 4,
+      "model_calls": 0
+    },
+    {
+      "day": 30,
+      "phase": "sweep",
+      "judge_calls": 0,
+      "splitter_calls": 0,
+      "triage_calls": 0,
+      "miner_calls": 0,
+      "embed_texts": 0,
+      "seconds": 0.0,
+      "db": {
+        "entities": 8,
+        "observations": 29,
+        "active_observations": 11,
+        "work_open": 3,
+        "work_total": 4,
+        "edges": 75
+      },
+      "cache_hits": 4,
+      "pairs_considered": 4,
+      "model_calls": 0
+    },
+    {
+      "day": 30,
+      "phase": "triage",
+      "judge_calls": 0,
+      "splitter_calls": 0,
+      "triage_calls": 1,
+      "miner_calls": 0,
+      "embed_texts": 0,
+      "seconds": 0.0,
+      "db": {
+        "entities": 8,
+        "observations": 29,
+        "active_observations": 11,
+        "work_open": 3,
+        "work_total": 4,
+        "edges": 75
+      },
+      "model_calls": 1
+    },
+    {
+      "day": 30,
+      "phase": "mine",
+      "judge_calls": 0,
+      "splitter_calls": 0,
+      "triage_calls": 0,
+      "miner_calls": 1,
+      "embed_texts": 0,
+      "seconds": 0.0,
+      "db": {
+        "entities": 8,
+        "observations": 29,
+        "active_observations": 11,
+        "work_open": 3,
+        "work_total": 4,
+        "edges": 77
+      },
+      "model_calls": 1
+    },
+    {
+      "day": 35,
+      "phase": "sweep",
+      "judge_calls": 0,
+      "splitter_calls": 0,
+      "triage_calls": 0,
+      "miner_calls": 0,
+      "embed_texts": 0,
+      "seconds": 0.0,
+      "db": {
+        "entities": 8,
+        "observations": 30,
+        "active_observations": 11,
+        "work_open": 3,
+        "work_total": 4,
+        "edges": 78
+      },
+      "cache_hits": 4,
+      "pairs_considered": 4,
+      "model_calls": 0
+    },
+    {
+      "day": 35,
+      "phase": "triage",
+      "judge_calls": 0,
+      "splitter_calls": 0,
+      "triage_calls": 0,
+      "miner_calls": 0,
+      "embed_texts": 0,
+      "seconds": 0.0,
+      "db": {
+        "entities": 8,
+        "observations": 30,
+        "active_observations": 11,
+        "work_open": 3,
+        "work_total": 4,
+        "edges": 78
+      },
+      "model_calls": 0
+    },
+    {
+      "day": 35,
+      "phase": "mine",
+      "judge_calls": 0,
+      "splitter_calls": 0,
+      "triage_calls": 0,
+      "miner_calls": 0,
+      "embed_texts": 0,
+      "seconds": 0.0,
+      "db": {
+        "entities": 8,
+        "observations": 30,
+        "active_observations": 11,
+        "work_open": 3,
+        "work_total": 4,
+        "edges": 78
+      },
+      "model_calls": 0
+    },
+    {
+      "day": 40,
+      "phase": "sync-flags",
+      "judge_calls": 0,
+      "splitter_calls": 0,
+      "triage_calls": 0,
+      "miner_calls": 0,
+      "embed_texts": 4,
+      "seconds": 0.0,
+      "db": {
+        "entities": 8,
+        "observations": 31,
+        "active_observations": 12,
+        "work_open": 2,
+        "work_total": 4,
+        "edges": 80
+      },
+      "model_calls": 0
+    },
+    {
+      "day": 40,
+      "phase": "sweep",
+      "judge_calls": 0,
+      "splitter_calls": 1,
+      "triage_calls": 0,
+      "miner_calls": 0,
+      "embed_texts": 2,
+      "seconds": 0.0,
+      "db": {
+        "entities": 8,
+        "observations": 33,
+        "active_observations": 13,
+        "work_open": 2,
+        "work_total": 4,
+        "edges": 84
+      },
+      "cache_hits": 4,
+      "pairs_considered": 4,
+      "model_calls": 1
+    },
+    {
+      "day": 45,
+      "phase": "sweep",
+      "judge_calls": 0,
+      "splitter_calls": 1,
+      "triage_calls": 0,
+      "miner_calls": 0,
+      "embed_texts": 2,
+      "seconds": 0.0,
+      "db": {
+        "entities": 9,
+        "observations": 36,
+        "active_observations": 15,
+        "work_open": 2,
+        "work_total": 4,
+        "edges": 89
+      },
+      "cache_hits": 4,
+      "pairs_considered": 4,
+      "model_calls": 1
+    },
+    {
+      "day": 45,
+      "phase": "triage",
+      "judge_calls": 0,
+      "splitter_calls": 0,
+      "triage_calls": 2,
+      "miner_calls": 0,
+      "embed_texts": 0,
+      "seconds": 0.0,
+      "db": {
+        "entities": 9,
+        "observations": 36,
+        "active_observations": 15,
+        "work_open": 2,
+        "work_total": 4,
+        "edges": 89
+      },
+      "model_calls": 2
+    },
+    {
+      "day": 45,
+      "phase": "mine",
+      "judge_calls": 0,
+      "splitter_calls": 0,
+      "triage_calls": 0,
+      "miner_calls": 2,
+      "embed_texts": 2,
+      "seconds": 0.01,
+      "db": {
+        "entities": 9,
+        "observations": 36,
+        "active_observations": 15,
+        "work_open": 3,
+        "work_total": 5,
+        "edges": 92
+      },
+      "model_calls": 2
+    },
+    {
+      "day": 45,
+      "phase": "sweep-after-mine",
+      "judge_calls": 0,
+      "splitter_calls": 0,
+      "triage_calls": 0,
+      "miner_calls": 0,
+      "embed_texts": 0,
+      "seconds": 0.0,
+      "db": {
+        "entities": 9,
+        "observations": 36,
+        "active_observations": 15,
+        "work_open": 3,
+        "work_total": 5,
+        "edges": 92
+      },
+      "cache_hits": 4,
+      "pairs_considered": 4,
+      "model_calls": 0
+    },
+    {
+      "day": 60,
+      "phase": "sweep-lease",
+      "judge_calls": 0,
+      "splitter_calls": 0,
+      "triage_calls": 0,
+      "miner_calls": 0,
+      "embed_texts": 0,
+      "seconds": 0.0,
+      "db": {
+        "entities": 9,
+        "observations": 36,
+        "active_observations": 15,
+        "work_open": 3,
+        "work_total": 5,
+        "edges": 92
+      },
+      "cache_hits": 4,
+      "pairs_considered": 4,
+      "model_calls": 0
+    },
+    {
+      "day": 60,
+      "phase": "sweep",
+      "judge_calls": 1,
+      "splitter_calls": 1,
+      "triage_calls": 0,
+      "miner_calls": 0,
+      "embed_texts": 3,
+      "seconds": 0.01,
+      "db": {
+        "entities": 9,
+        "observations": 39,
+        "active_observations": 17,
+        "work_open": 4,
+        "work_total": 6,
+        "edges": 103
+      },
+      "cache_hits": 4,
+      "pairs_considered": 5,
+      "model_calls": 2
+    },
+    {
+      "day": 60,
+      "phase": "triage",
+      "judge_calls": 0,
+      "splitter_calls": 0,
+      "triage_calls": 2,
+      "miner_calls": 0,
+      "embed_texts": 0,
+      "seconds": 0.0,
+      "db": {
+        "entities": 9,
+        "observations": 39,
+        "active_observations": 17,
+        "work_open": 4,
+        "work_total": 6,
+        "edges": 103
+      },
+      "model_calls": 2
+    },
+    {
+      "day": 60,
+      "phase": "mine",
+      "judge_calls": 0,
+      "splitter_calls": 0,
+      "triage_calls": 0,
+      "miner_calls": 3,
+      "embed_texts": 0,
+      "seconds": 0.0,
+      "db": {
+        "entities": 9,
+        "observations": 39,
+        "active_observations": 17,
+        "work_open": 4,
+        "work_total": 6,
+        "edges": 103
+      },
+      "model_calls": 3
+    },
+    {
+      "day": 75,
+      "phase": "sweep",
+      "judge_calls": 2,
+      "splitter_calls": 1,
+      "triage_calls": 0,
+      "miner_calls": 0,
+      "embed_texts": 2,
+      "seconds": 0.01,
+      "db": {
+        "entities": 9,
+        "observations": 42,
+        "active_observations": 19,
+        "work_open": 4,
+        "work_total": 6,
+        "edges": 114
+      },
+      "cache_hits": 5,
+      "pairs_considered": 7,
+      "model_calls": 3
+    },
+    {
+      "day": 80,
+      "phase": "sweep",
+      "judge_calls": 0,
+      "splitter_calls": 0,
+      "triage_calls": 0,
+      "miner_calls": 0,
+      "embed_texts": 0,
+      "seconds": 0.0,
+      "db": {
+        "entities": 9,
+        "observations": 43,
+        "active_observations": 15,
+        "work_open": 3,
+        "work_total": 6,
+        "edges": 115
+      },
+      "cache_hits": 4,
+      "pairs_considered": 4,
+      "model_calls": 0
+    },
+    {
+      "day": 85,
+      "phase": "sweep",
+      "judge_calls": 0,
+      "splitter_calls": 0,
+      "triage_calls": 0,
+      "miner_calls": 0,
+      "embed_texts": 0,
+      "seconds": 0.0,
+      "db": {
+        "entities": 9,
+        "observations": 44,
+        "active_observations": 15,
+        "work_open": 3,
+        "work_total": 6,
+        "edges": 116
+      },
+      "cache_hits": 4,
+      "pairs_considered": 4,
+      "model_calls": 0
+    },
+    {
+      "day": 85,
+      "phase": "triage",
+      "judge_calls": 0,
+      "splitter_calls": 0,
+      "triage_calls": 0,
+      "miner_calls": 0,
+      "embed_texts": 0,
+      "seconds": 0.0,
+      "db": {
+        "entities": 9,
+        "observations": 44,
+        "active_observations": 15,
+        "work_open": 3,
+        "work_total": 6,
+        "edges": 116
+      },
+      "model_calls": 0
+    },
+    {
+      "day": 85,
+      "phase": "mine",
+      "judge_calls": 0,
+      "splitter_calls": 0,
+      "triage_calls": 0,
+      "miner_calls": 0,
+      "embed_texts": 0,
+      "seconds": 0.0,
+      "db": {
+        "entities": 9,
+        "observations": 44,
+        "active_observations": 15,
+        "work_open": 3,
+        "work_total": 6,
+        "edges": 116
+      },
+      "model_calls": 0
+    },
+    {
+      "day": 88,
+      "phase": "sweep-nochange",
+      "judge_calls": 0,
+      "splitter_calls": 0,
+      "triage_calls": 0,
+      "miner_calls": 0,
+      "embed_texts": 0,
+      "seconds": 0.0,
+      "db": {
+        "entities": 9,
+        "observations": 44,
+        "active_observations": 15,
+        "work_open": 3,
+        "work_total": 6,
+        "edges": 116
+      },
+      "cache_hits": 4,
+      "pairs_considered": 4,
+      "model_calls": 0
+    },
+    {
+      "day": 88,
+      "phase": "triage",
+      "judge_calls": 0,
+      "splitter_calls": 0,
+      "triage_calls": 0,
+      "miner_calls": 0,
+      "embed_texts": 0,
+      "seconds": 0.0,
+      "db": {
+        "entities": 9,
+        "observations": 44,
+        "active_observations": 15,
+        "work_open": 3,
+        "work_total": 6,
+        "edges": 116
+      },
+      "model_calls": 0
+    },
+    {
+      "day": 88,
+      "phase": "mine",
+      "judge_calls": 0,
+      "splitter_calls": 0,
+      "triage_calls": 0,
+      "miner_calls": 0,
+      "embed_texts": 0,
+      "seconds": 0.0,
+      "db": {
+        "entities": 9,
+        "observations": 44,
+        "active_observations": 15,
+        "work_open": 3,
+        "work_total": 6,
+        "edges": 116
+      },
+      "model_calls": 0
+    },
+    {
+      "day": 90,
+      "phase": "sweep-final-1",
+      "judge_calls": 0,
+      "splitter_calls": 0,
+      "triage_calls": 0,
+      "miner_calls": 0,
+      "embed_texts": 0,
+      "seconds": 0.0,
+      "db": {
+        "entities": 9,
+        "observations": 44,
+        "active_observations": 15,
+        "work_open": 3,
+        "work_total": 6,
+        "edges": 116
+      },
+      "cache_hits": 4,
+      "pairs_considered": 4,
+      "model_calls": 0
+    },
+    {
+      "day": 90,
+      "phase": "sweep-final-2",
+      "judge_calls": 0,
+      "splitter_calls": 0,
+      "triage_calls": 0,
+      "miner_calls": 0,
+      "embed_texts": 0,
+      "seconds": 0.0,
+      "db": {
+        "entities": 9,
+        "observations": 44,
+        "active_observations": 15,
+        "work_open": 3,
+        "work_total": 6,
+        "edges": 116
+      },
+      "cache_hits": 4,
+      "pairs_considered": 4,
+      "model_calls": 0
+    }
+  ],
+  "events": [
+    {
+      "day": 0,
+      "what": "flag registry sync v1; seed field/service entities"
+    },
+    {
+      "day": 1,
+      "what": "explorer-a discovers deprecated legacy_user_id; billing still reads it"
+    },
+    {
+      "day": 2,
+      "what": "explorer-a bundles three claims about legacy_discount_code"
+    },
+    {
+      "day": 3,
+      "what": "explorer-b twin bundle: two shared claims, one unique"
+    },
+    {
+      "day": 4,
+      "what": "atomic control claim about legacy_discount_code"
+    },
+    {
+      "day": 5,
+      "what": "explorer-b independently rediscovers the same field"
+    },
+    {
+      "day": 6,
+      "what": "bundled keep claim contradicts removal claim"
+    },
+    {
+      "day": 7,
+      "what": "unlinked fuzzy claim + decoy"
+    },
+    {
+      "day": 8,
+      "what": "explorer-c writes unlinked claim naming the field"
+    },
+    {
+      "day": 9,
+      "what": "human resolves bundled contradiction: keep loses"
+    },
+    {
+      "day": 12,
+      "what": "docs/audit claim: keep legacy_user_id indefinitely"
+    },
+    {
+      "day": 15,
+      "what": "billing migrates to account_id (code change)"
+    },
+    {
+      "day": 16,
+      "what": "human resolves contradiction: audit claim loses"
+    },
+    {
+      "day": 18,
+      "what": "claim stresses: blocked claim, double claim"
+    },
+    {
+      "day": 20,
+      "what": "working agent removes legacy_user_id; tests run"
+    },
+    {
+      "day": 30,
+      "what": "stale doc (written day 0) rediscovered by explorer"
+    },
+    {
+      "day": 35,
+      "what": "another stale rediscovery from an old snapshot"
+    },
+    {
+      "day": 40,
+      "what": "registry v2: JK-3001 complete (day 10), JK-3002 now permanent"
+    },
+    {
+      "day": 45,
+      "what": "agent-a claims cleanup work, then goes silent"
+    },
+    {
+      "day": 60,
+      "what": "15 days later: sweep should expire the stale claim"
+    },
+    {
+      "day": 60,
+      "what": "legacy_user_id reintroduced by a new integration"
+    },
+    {
+      "day": 75,
+      "what": "billing migrates back to account_id"
+    },
+    {
+      "day": 80,
+      "what": "second removal claimed and completed"
+    },
+    {
+      "day": 85,
+      "what": "stale doc rediscovered after second removal"
+    },
+    {
+      "day": 88,
+      "what": "no-change sweep+triage+mine cycle"
+    },
+    {
+      "day": 90,
+      "what": "final sweep twice: idempotence and edge census"
+    }
+  ],
+  "final_stats": {
+    "entities": 9,
+    "observations": 44,
+    "work_items": 6,
+    "edges": 116,
+    "judge_cache": 17,
+    "work_by_status": {
+      "abandoned": 1,
+      "blocked": 1,
+      "done": 2,
+      "ready": 2
+    },
+    "edges_by_type": {
+      "about": 64,
+      "affects": 3,
+      "contradicts": 2,
+      "duplicates": 4,
+      "justifies": 11,
+      "related": 9,
+      "split_from": 23
+    }
+  },
+  "final_db": {
+    "entities": 9,
+    "observations": 44,
+    "active_observations": 15,
+    "work_open": 3,
+    "work_total": 6,
+    "edges": 116
+  }
+}

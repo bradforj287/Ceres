@@ -877,11 +877,17 @@ class TestLongitudinal20261228(KGTest):
 
     def test_temporal_supersession_not_contradiction(self):
         class ContradictsJudge(kgmod.StubJudge):
-            name = "contradicts-all"
+            # Contradicts across the migration boundary only; sibling
+            # claims from one bundle (G4 children) are related.
+            name = "contradicts-migration"
 
             def classify(self, a, b, kind="observation"):
                 self.calls += 1
-                return {"verdict": "contradicts", "confidence": 0.9,
+                mig = lambda t: ("migrated off" in t
+                                 or "zero readers" in t)
+                verdict = ("contradicts" if mig(a) != mig(b)
+                           else "related")
+                return {"verdict": verdict, "confidence": 0.9,
                         "reason": "x", "raw": "{}", "latency_s": 0.0,
                         "parse_failure": False}
         self.seed_field()
@@ -892,15 +898,357 @@ class TestLongitudinal20261228(KGTest):
             created_at="2027-01-16T12:00:00+00:00")
         kgmod.Sweep(self.kg, ContradictsJudge(), floor=0.0,
                     today="2027-01-16").run()
-        st = self.kg.db.execute(
-            "SELECT status FROM observations WHERE id='obs:discover'"
-        ).fetchone()[0]
-        self.assertEqual(st, "superseded")
+        # G4: the bundled discovery split; its children are the
+        # claims temporal supersession closes.
+        fam = self.kg.observation_family("obs:discover")
+        statuses = {r[0]: r[1] for r in self.kg.db.execute(
+            "SELECT id,status FROM observations WHERE id IN (%s)"
+            % ",".join("?" * len(fam)), fam)}
+        self.assertEqual(statuses["obs:discover"], "split")
+        self.assertTrue(all(s == "superseded" for i, s in
+                            statuses.items() if i != "obs:discover"),
+                        statuses)
         live = self.kg.db.execute(
             "SELECT COUNT(*) FROM edges WHERE type='contradicts' "
             "AND valid_until IS NULL").fetchone()[0]
         self.assertEqual(live, 0)
 
+
+
+class TestClaimSplitting20261229(KGTest):
+    """G4: bundled observations split into atomic child claims at
+    sweep time; dedup/contradiction/resolution work at claim level.
+    Longitudinal evidence: poc/longitudinal_sim.py days 2-9
+    (baseline 28/33 pre-fix, 33/33 after, stub inner loop)."""
+
+    FIELD = "field:orders.legacy_discount_code"
+    REPORTING = "service:reporting"
+
+    def seed(self):
+        self.kg.add_entity(self.FIELD, "field",
+                           "orders.legacy_discount_code",
+                           "Deprecated discount code column on orders, "
+                           "superseded by discount_id; monthly finance "
+                           "exports still read it.")
+        self.kg.add_entity(self.REPORTING, "service", "reporting",
+                           "Reporting service, monthly finance exports.")
+
+    def bundle_a(self):
+        self.kg.observe(
+            "obs:a",
+            "orders.legacy_discount_code is deprecated, superseded by "
+            "discount_id. Reporting still reads legacy_discount_code "
+            "for monthly finance exports. legacy_discount_code should "
+            "be removed once reporting migrates to discount_id.",
+            author="explorer-a",
+            provenance={"evidence": "schema.py",
+                        "source_date": "2027-01-03"},
+            about=(self.FIELD, self.REPORTING),
+            created_at="2027-01-03T12:00:00+00:00")
+
+    def test_bundle_split_children_inherit(self):
+        self.seed(); self.bundle_a()
+        s = kgmod.Sweep(self.kg, kgmod.StubJudge(),
+                        today="2027-01-03").run()
+        self.assertEqual(s["splitter_calls"], 1)
+        fam = self.kg.observation_family("obs:a")
+        self.assertEqual(len(fam), 4)  # parent + 3 atomic claims
+        parent = self.kg.db.execute(
+            "SELECT status,split_state,valid_until FROM observations "
+            "WHERE id='obs:a'").fetchone()
+        self.assertEqual(tuple(parent)[:2], ("split", "split"))
+        self.assertIsNotNone(parent[2])
+        for cid in fam[1:]:
+            row = self.kg.db.execute(
+                "SELECT status,created_at,provenance,split_state "
+                "FROM observations WHERE id=?", (cid,)).fetchone()
+            self.assertEqual(row[0], "active")
+            # Claim date inherited, not split date.
+            self.assertEqual(row[1], "2027-01-03T12:00:00+00:00")
+            self.assertEqual(json.loads(row[2])["split_from"], "obs:a")
+            self.assertEqual(row[3], "atomic")
+            about = {r[0] for r in self.kg.db.execute(
+                "SELECT dst_id FROM edges WHERE src_id=? AND "
+                "type='about'", (cid,))}
+            self.assertEqual(about, {self.FIELD, self.REPORTING})
+            self.assertEqual(self.kg.db.execute(
+                "SELECT COUNT(*) FROM edges WHERE src_id=? AND "
+                "dst_id='obs:a' AND type='split_from'",
+                (cid,)).fetchone()[0], 1)
+        w = self.work("work:remove-orders.legacy_discount_code")
+        self.assertEqual(w["status"], "blocked")
+
+    def test_atomic_not_split_and_sweep_idempotent(self):
+        self.seed()
+        self.kg.observe("obs:atomic",
+                        "legacy_discount_code values are stored as "
+                        "integers.", author="a", about=(self.FIELD,))
+        kgmod.Sweep(self.kg, kgmod.StubJudge(), today=TODAY).run()
+        self.assertEqual(self.kg.observation_family("obs:atomic"),
+                         ["obs:atomic"])
+        s2 = kgmod.Sweep(self.kg, kgmod.StubJudge(), today=TODAY).run()
+        self.assertEqual(s2["splitter_calls"], 0)
+        self.assertEqual(s2["decisions"], [])
+
+    def test_twin_bundles_partial_merge(self):
+        self.seed(); self.bundle_a()
+        kgmod.Sweep(self.kg, kgmod.StubJudge(), today="2027-01-03").run()
+        self.kg.observe(
+            "obs:b",
+            "orders.legacy_discount_code is deprecated, superseded by "
+            "discount_id. Reporting still reads legacy_discount_code "
+            "for monthly finance exports. Checkout caches "
+            "legacy_discount_code nightly for coupon validation.",
+            author="explorer-b", about=(self.FIELD,),
+            created_at="2027-01-04T12:00:00+00:00")
+        kgmod.Sweep(self.kg, kgmod.StubJudge(), today="2027-01-04").run()
+        fam_a = self.kg.observation_family("obs:a")
+        rows_b = [dict(r) for r in self.kg.db.execute(
+            "SELECT id,text,status,canonical_id FROM observations "
+            "WHERE parent_id='obs:b'")]
+        merged = [r for r in rows_b if r["status"] == "duplicate"
+                  and r["canonical_id"] in fam_a]
+        unique = [r for r in rows_b if r["status"] == "active"
+                  and "caches" in r["text"]]
+        self.assertEqual(len(merged), 2)
+        self.assertEqual(len(unique), 1)
+
+    def test_cross_entity_claims_never_merge(self):
+        # Templated wording, different fields: entity links partition
+        # dedup, both fields derive their own removal work.
+        self.seed()
+        self.kg.add_entity("field:user_profile.legacy_user_id", "field",
+                           "user_profile.legacy_user_id",
+                           "Deprecated user id column.")
+        self.kg.observe(
+            "obs:x", "orders.legacy_discount_code is deprecated, "
+            "superseded by discount_id.", author="a",
+            about=(self.FIELD,))
+        self.kg.observe(
+            "obs:y", "user_profile.legacy_user_id is deprecated, "
+            "superseded by account_id.", author="b",
+            about=("field:user_profile.legacy_user_id",))
+        kgmod.Sweep(self.kg, kgmod.StubJudge(), today=TODAY).run()
+        for oid in ("obs:x", "obs:y"):
+            st = self.kg.db.execute(
+                "SELECT status FROM observations WHERE id=?",
+                (oid,)).fetchone()[0]
+            self.assertEqual(st, "active", oid)
+        self.assertIsNotNone(
+            self.work("work:remove-orders.legacy_discount_code"))
+        self.assertIsNotNone(
+            self.work("work:remove-user_profile.legacy_user_id"))
+
+    def test_family_resolution_preserves_factual_sibling(self):
+        self.seed(); self.bundle_a()
+        kgmod.Sweep(self.kg, kgmod.StubJudge(), today="2027-01-03").run()
+        self.kg.observe(
+            "obs:keep",
+            "legacy_discount_code must be kept indefinitely for tax "
+            "audit joins. legacy_discount_code should not be removed. "
+            "Reporting exports legacy_discount_code totals every month.",
+            author="explorer-c", about=(self.FIELD,),
+            created_at="2027-01-07T12:00:00+00:00")
+        kgmod.Sweep(self.kg, kgmod.StubJudge(), today="2027-01-07").run()
+        contra = self.kg.db.execute(
+            "SELECT COUNT(*) FROM edges WHERE type='contradicts' "
+            "AND valid_until IS NULL AND (src_id LIKE 'obs:keep%' "
+            "OR dst_id LIKE 'obs:keep%')").fetchone()[0]
+        self.assertGreaterEqual(contra, 1)
+        res = self.kg.resolve_contradiction(
+            "obs:a", "obs:keep", resolved_by="human",
+            at="2027-01-10T12:00:00+00:00")
+        rows = {r[0]: r[1] for r in self.kg.db.execute(
+            "SELECT id,status FROM observations "
+            "WHERE parent_id='obs:keep'")}
+        texts = {r[0]: r[1] for r in self.kg.db.execute(
+            "SELECT id,text FROM observations WHERE parent_id='obs:keep'")}
+        for cid, st in rows.items():
+            if "exports" in texts[cid]:
+                self.assertEqual(st, "active", cid)  # factual sibling
+            else:
+                self.assertEqual(st, "invalidated", cid)
+        self.assertTrue(res["invalidated"])
+
+    def test_splitter_hallucination_rejected_bounded(self):
+        class InventingJudge(kgmod.StubJudge):
+            name = "inventing-splitter"
+
+            def split_claims(self, text):
+                self.splitter_calls += 1
+                return {"claims": ["legacy_discount_code is deprecated.",
+                                   "secret_field_xyz must be removed."],
+                        "raw": "", "latency_s": 0.0,
+                        "parse_failure": False}
+        self.seed(); self.bundle_a()
+        for _ in range(2):
+            kgmod.Sweep(self.kg, InventingJudge(),
+                        today="2027-01-03").run()
+        self.assertEqual(self.kg.observation_family("obs:a"), ["obs:a"])
+        st = self.kg.db.execute(
+            "SELECT status,split_state,split_attempts FROM "
+            "observations WHERE id='obs:a'").fetchone()
+        self.assertEqual(tuple(st), ("active", "atomic", 2))
+        # Third sweep pays no splitter call: bounded, loud, done.
+        s3 = kgmod.Sweep(self.kg, InventingJudge(),
+                         today="2027-01-03").run()
+        self.assertEqual(s3["splitter_calls"], 0)
+
+    def test_validate_claims_grounding(self):
+        parent = "legacy_discount_code is deprecated. Reporting reads it."
+        self.assertIsNone(kgmod.validate_claims(
+            parent, ["other_field_abc is deprecated."]))
+        self.assertIsNone(kgmod.validate_claims(parent, []))
+        self.assertIsNone(kgmod.validate_claims(
+            parent, ["claim one here."] * 9))
+        ok = kgmod.validate_claims(
+            parent, ["legacy_discount_code is deprecated.",
+                     "Reporting reads legacy_discount_code."])
+        self.assertEqual(len(ok), 2)
+
+
+class TestFuzzyLinking20261229(KGTest):
+    """G2 fuzzy lane: identifier-free claims link by embedding
+    shortlist + judge; decoys stay unlinked."""
+
+    def test_fuzzy_link_and_decoy(self):
+        self.kg.add_entity(
+            "field:orders.legacy_discount_code", "field",
+            "orders.legacy_discount_code",
+            "Deprecated discount code column on orders, superseded by "
+            "discount_id; monthly finance exports still read it.")
+        self.kg.observe(
+            "obs:fuzzy",
+            "The deprecated discount code column on orders is still "
+            "read by monthly finance exports.", author="c", about=())
+        self.kg.observe("obs:decoy", "The cafeteria menu rotates "
+                        "every week.", author="c", about=())
+        kgmod.Sweep(self.kg, kgmod.StubJudge(), today=TODAY).run()
+        linked = [r[0] for r in self.kg.db.execute(
+            "SELECT dst_id FROM edges WHERE src_id='obs:fuzzy' "
+            "AND type='about'")]
+        self.assertEqual(linked, ["field:orders.legacy_discount_code"])
+        ev = json.loads(self.kg.db.execute(
+            "SELECT evidence FROM edges WHERE src_id='obs:fuzzy' "
+            "AND type='about'").fetchone()[0])
+        self.assertEqual(ev["how"], "fuzzy judge link")
+        self.assertEqual(self.kg.db.execute(
+            "SELECT COUNT(*) FROM edges WHERE src_id='obs:decoy' "
+            "AND type='about'").fetchone()[0], 0)
+        # Repeat sweep: cached verdicts, zero judge/splitter calls.
+        s2 = kgmod.Sweep(self.kg, kgmod.StubJudge(), today=TODAY).run()
+        self.assertEqual((s2["judge_calls"], s2["splitter_calls"]),
+                         (0, 0))
+
+
+class TestLocalModelG4Findings20261229(KGTest):
+    """Local model longitudinal attempt 1 (29/33, 194 calls) findings:
+    sibling claims judged against each other (day-60 bundle's own
+    children "contradicted", blocking fresh work days 75/80);
+    normative keep claim duplicate-merged into a factual claim
+    (day 12); historical search crowded out split parents (day 30);
+    shortlist floor 0.35 paid 158 judge calls for 26 actionable
+    verdicts (floor now 0.6, calibrated on that run's sims)."""
+
+    FIELD = "field:user_profile.legacy_user_id"
+
+    def seed(self):
+        self.kg.add_entity(self.FIELD, "field",
+                           "user_profile.legacy_user_id",
+                           "Deprecated user id column, superseded by "
+                           "account_id; billing reads it.")
+
+    def test_siblings_never_judged_against_each_other(self):
+        self.seed()
+        self.kg.observe(
+            "obs:bundle",
+            "user_profile.legacy_user_id was reintroduced for partner "
+            "sync. The field is deprecated again and must be removed "
+            "after billing migrates back to account_id.",
+            author="explorer", about=(self.FIELD,),
+            created_at="2027-03-02T12:00:00+00:00")
+        kgmod.Sweep(self.kg, kgmod.StubJudge(),
+                    today="2027-03-02").run()
+        fam = self.kg.observation_family("obs:bundle")
+        self.assertGreater(len(fam), 2)  # split happened
+        judged = {(r[0], r[1]) for r in self.kg.db.execute(
+            "SELECT a_id,b_id FROM judge_cache "
+            "WHERE kind='observation'")}
+        for a, b in judged:
+            self.assertFalse(a in fam and b in fam,
+                             f"sibling pair judged: {a} vs {b}")
+        contra = self.kg.db.execute(
+            "SELECT COUNT(*) FROM edges WHERE type='contradicts' "
+            "AND src_id LIKE 'obs:bundle%' "
+            "AND dst_id LIKE 'obs:bundle%'").fetchone()[0]
+        self.assertEqual(contra, 0)
+
+    def test_normative_claim_never_duplicate_merged_into_factual(self):
+        self.seed()
+        self.kg.observe(
+            "obs:fact",
+            "billing audit still reads legacy_user_id for finance "
+            "joins every month", author="a", about=(self.FIELD,),
+            created_at="2027-01-01T12:00:00+00:00")
+        self.kg.observe(
+            "obs:keep",
+            "do not remove legacy_user_id, billing audit still reads "
+            "legacy_user_id for finance joins", author="b",
+            about=(self.FIELD,),
+            created_at="2027-01-02T12:00:00+00:00")
+        kgmod.Sweep(self.kg, kgmod.StubJudge(),
+                    today="2027-01-02").run()
+        status = self.kg.db.execute(
+            "SELECT status FROM observations WHERE id='obs:keep'"
+        ).fetchone()[0]
+        self.assertNotEqual(status, "duplicate")
+
+    def test_reader_claim_naming_field_links_and_blocks(self):
+        # Local model full sim 2026-12-29: reader claim linked only to
+        # the service; field-removal work derived ready while
+        # billing still read the field.
+        self.seed()
+        self.kg.add_entity("service:billing-service", "service",
+                           "billing-service", "Billing service.")
+        self.kg.observe(
+            "obs:deprecated",
+            "USER_PROFILE.legacy_user_id is deprecated and "
+            "superseded by account_id.", author="a",
+            about=(self.FIELD,),
+            created_at="2027-01-01T12:00:00+00:00")
+        self.kg.observe(
+            "obs:reader",
+            "billing invoice_for still reads profile legacy_user_id "
+            "for invoice lookups.", author="a",
+            about=("service:billing-service",),
+            created_at="2027-01-01T12:00:00+00:00")
+        kgmod.Sweep(self.kg, kgmod.StubJudge(),
+                    today="2027-01-01").run()
+        about = {r[0] for r in self.kg.db.execute(
+            "SELECT dst_id FROM edges WHERE src_id='obs:reader' "
+            "AND type='about'")}
+        self.assertIn(self.FIELD, about)
+        w = self.work("work:remove-user_profile.legacy_user_id")
+        self.assertIsNotNone(w)
+        self.assertEqual(w["status"], "blocked")
+
+    def test_historical_search_returns_split_parent(self):
+        self.seed()
+        self.kg.observe(
+            "obs:bundle",
+            "user_profile.legacy_user_id is deprecated, superseded "
+            "by account_id. Billing still reads legacy_user_id for "
+            "invoice lookups.", author="explorer",
+            about=(self.FIELD,),
+            created_at="2027-01-02T12:00:00+00:00")
+        kgmod.Sweep(self.kg, kgmod.StubJudge(),
+                    today="2027-01-02").run()
+        hist = [h["id"] for h in self.kg.search(
+            "legacy_user_id deprecated", k=10,
+            kinds=("observation",), include_historical=True)]
+        self.assertIn("obs:bundle", hist)
+        self.assertFalse(any("#" in h for h in hist),
+                         f"split children in historical search: {hist}")
 
 
 if __name__ == "__main__":
