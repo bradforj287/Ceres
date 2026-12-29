@@ -132,9 +132,10 @@ def blob_to_vec(b: bytes):
 # {duplicate, related, unrelated} for entities; plus confidence, raw, latency.
 # --------------------------------------------------------------------------
 
-PROMPT_VERSION = "2026-12-29-external-trial-v3"
+PROMPT_VERSION = "2026-12-29-arbitrary-first-v4"
 
 JUDGE_PROMPT = """You are the dedup judge for a knowledge graph. Two {kind} records follow.
+Scope matters: if one record covers a subset, a different condition, a different environment, or only part of the other's claim, they are "related", NOT "duplicate", even if the wording is close. Different numeric values, thresholds, or identifiers are different facts unless the records clearly describe the same defect with a derived-detail disagreement. When unsure between duplicate and related, choose related: a false split is cheaper than a false merge.
 Classify their relationship. Definitions:
 - duplicate: they assert the same fact / call for the same change, same target, same conditions, just worded differently.
 - contradicts: they are about the same target but assert incompatible facts or opposite recommendations (e.g. remove X vs keep X).

@@ -1,130 +1,98 @@
-# Ceres
+# Knowledge Graph Exploration
 
-**Ceres: a memory layer for coordinating maintenance agents over a
-codebase — entities, observations, a consolidation sweep, and mined
-work items.**
+> "The golden example is feature flags being added to the system. Then a
+> generic observation database that can be mined for other maintenance
+> ideas that generate additional work items." — the maintainer
 
-Point a fleet of agents at a codebase and they rediscover the same
-deprecated field, re-argue whether a flag is permanent, and propose
-the same cleanup three times. Ceres is the shared memory that stops
-that: agents write cheap, uncoordinated observations; an offline
-consolidation sweep dedupes them, flags contradictions, and derives
-maintenance work; resolutions become durable knowledge the next agent
-finds instead of re-litigating.
+Can agents maintain a shared knowledge graph of maintenance work — the
+well-defined kind (feature-flag removal, keyed by canonical ID) and the
+fuzzy kind (observations agents stumble on during daily work) — without
+duplicating, contradicting, or losing what they learn?
 
-Two lanes feed one graph:
+**Direction (Dec 29, 2026): Ceres Lite is the project.** Full Ceres
+is done as a direction and remains as lessons learned / evidence
+([`docs/LESSONS-LEARNED.md`](docs/LESSONS-LEARNED.md)); do not
+continue the full-Ceres architecture. Start with the Lite one-pager
+[`docs/LITE-ONE-PAGER.md`](docs/LITE-ONE-PAGER.md), design
+[`docs/LITE-DESIGN.md`](docs/LITE-DESIGN.md), implementation/evidence
+[`docs/LITE.md`](docs/LITE.md), code `poc/lite/`, demo
+`python3 poc/lite/demo.py`.
 
-- **Structured / golden path.** Feature flags (or any registry with
-  canonical IDs) sync in deterministically: entities upserted by ID,
-  removal work auto-created with preconditions (e.g. removable 30
-  days after rollout completes). No judge, no dedup problem —
-  identity is authoritative.
-- **Fuzzy observation path.** Explorer and working agents drop
-  observations ("`legacy_status_code` is deprecated, reporting still
-  reads it") with provenance. Writes are cheap and never block. The
-  sweep mines them: embedding shortlists + an LLM judge classify
-  duplicate / contradicts / related, entity duplicates merge via
-  `same_as`, work items are derived or proposed by a two-tier miner
-  (cheap triage flips a `worth_mining` bit; a stronger agent proposes
-  concrete work). Work itself is deduped — hard identity keys for
-  structured work, fuzzy dedup for mined work.
+**Historical full-Ceres design: [`docs/DESIGN.md`](docs/DESIGN.md)** — the full design:
+golden example, embedding evidence, architecture (structured ingestion,
+cheap write path, read path, offline mining sweep), data model
+(entities / observations / work items / typed edges), worked examples
+(deprecated field, permanent knob, wait-30-days, blocked-on-migration),
+judge economics, open questions.
 
-Core ideas, each measured rather than asserted (see
-[`docs/DESIGN.md`](docs/DESIGN.md) · [Database reference](docs/DATABASE.md) · [Test coverage](docs/TEST-COVERAGE.md)):
-
-- **Embeddings are a candidate generator, not a dedup decider.**
-  Similarity measures aboutness, not intent: "remove X" and "keep X"
-  are near-identical vectors. Embeddings shortlist; a judge decides.
-- **Edges are assertions.** Merges and contradictions are typed edges
-  with provenance and temporal validity (`valid_from`/`valid_until`).
-  Nothing is deleted; a wrong merge is a deletable edge, and "what did
-  we believe in March?" is answerable.
-- **Hybrid search.** Embedding similarity + BM25 keyword search,
-  fused by reciprocal rank fusion — embeddings find paraphrases,
-  BM25 is exact on identifiers, each covers the other's blind spot.
-- **Authority split.** Deterministic sources auto-create work; judged
-  claims only propose it. Contradicted work blocks until resolution.
-
-## Mission: executable specification
+## Mission: executable specification (locked in Dec 29, 2026)
 
 Ceres is a **validated reference implementation / executable
-specification**, not a downloadable library or installable
-product. The P0 — and the point at which the mission concludes —
-is an artifact that proves the architecture, measures
-practicality (inference economics, failure behavior, idempotence),
-eliminates load-bearing ambiguities, and packages the evidence
-and design rationale so a real implementer can rewrite the system
-for their own stack. Packaging, installation, stable public
-APIs, hosted-service/product polish, and making Ceres run as-is
-for adopters are explicitly out of scope unless separately
-approved. Optimize for invariants, algorithms, schemas,
-simulations, failure modes, economics, and portability rationale.
+specification**. The P0 — and the point at which the mission
+concludes — is an artifact that:
 
-What is proven vs merely plausible vs severely unproven — and
-what evidence would falsify the approach — is in
-[`docs/EVIDENCE-AND-GAPS.md`](docs/EVIDENCE-AND-GAPS.md). Read it
-before citing any score: simulation scores here are regression
-results on designed checkpoints, not field results.
+1. **Proves the architecture** end to end (structured golden path +
+   fuzzy observation mining sharing one graph).
+2. **Measures practicality**: inference economics by role, latency,
+   failure behavior, idempotence — with dated simulation evidence,
+   not assertions.
+3. **Eliminates load-bearing ambiguities**: every design question
+   that would change an implementer's decisions is answered in the
+   docs or explicitly parked with the evidence for/against.
+4. **Packages the evidence and design rationale** so a real
+   implementer can rewrite the system for their own stack (the
+   expected path: a hyper-customized internal stack will not run
+   this code as-is, and is not asked to).
 
-## Quickstart
+Explicitly **out of scope** unless separately approved: packaging,
+installation, downloadable-library concerns, stable public APIs,
+hosted-service/product polish, and making Ceres run as-is for
+adopters. Optimize instead for invariants, algorithms, schemas,
+simulations, failure modes, inference economics, and portability
+rationale. Going further than the executable specification is not
+opposed — it is simply outside the current mission.
+
+## What's in here
+
+- **`docs/DESIGN.md`** — design doc, readable cold.
+- **`docs/DATABASE.md`** — thorough database reference: schema, invariants, lifecycles, edge types, worked row-level examples.
+- **`docs/EVIDENCE-AND-GAPS.md`** — what is proven, what is merely
+  plausible, severe unproven risks, and what would falsify the
+  approach. Read before citing any score.
+- **`docs/TEST-COVERAGE.md`** — flow-by-flow coverage matrix and prioritized e2e gaps.
+- **`constellation-lab/`** — the embedding experiment: can MiniLM/BGE find
+  the same work twice? Answer: embeddings find the topic cluster
+  (Recall@10 ~100%) but the opposite recommendation usually outranks the
+  true duplicate — similarity is aboutness, not intent. Embeddings =
+  candidate generator; an LLM judge = dedup decider. See
+  `constellation-lab/RESULTS.md`, including the extended model comparison.
+- **`poc/`** — working proof of concept: SQLite graph, structured flag
+  sync (golden path), generic observation DB, mining sweep with a
+  pluggable judge (local local model tested), derived work items with
+  structured preconditions, before/after graph UI. See `poc/README.md`.
+  This is **full Ceres**, the exploratory reference implementation:
+  general graph, six core edge types plus descriptive edges,
+  splitter/triage/miner/sweep roles. It discovered the load-bearing
+  invariants (atomic claims, provenance/source date, stale
+  suppression, generations, materiality-aware contradiction blocking,
+  claim leases, idempotent sweeps, verdict caching, loud degradation).
+- **`poc/lite/`** — **Ceres Lite**, the arbitrary-observation-first
+  simplified executable-spec candidate (Dec 29, 2026: the edge types
+  were overkill). Same repo, clearly separated folder — not a new
+  repo — because Lite is evaluated against full Ceres on identical
+  scenarios sharing the judge/embedder/harnesses in `poc/`. Entities
+  + atomic observations + candidate work + append-only event log;
+  relationships as fields/arrays/canonical pointers; one periodic
+  consolidator; judge only for ambiguous cases; false splits biased
+  over false merges; work items are candidates for an external
+  investigator/executor workflow. Design + comparison results:
+  [`docs/LITE.md`](docs/LITE.md) and the stigmergic-core design doc
+  [`docs/LITE-DESIGN.md`](docs/LITE-DESIGN.md), one-pager
+  [`docs/LITE-ONE-PAGER.md`](docs/LITE-ONE-PAGER.md); layout: `poc/lite/README.md`.
+
+## Run it
 
 ```sh
-pip install -r requirements.txt
-
-# Deterministic test suite (no model downloads, no LLM needed):
-python3 poc/tests/test_suite.py
-
-# Seeded demo, plumbing mode (lexical stub judge + hash embedder):
-cd poc && python3 demo.py --judge stub --model hash && cd ..
-
-# Similarity utility (downloads embedding models on first use):
-python3 constellation-lab/sim.py "Remove the legacy field" "Keep the legacy field"
+cd constellation-lab && .venv/bin/python lab.py && open graph.html
+cd ../poc && ../constellation-lab/.venv/bin/python demo.py && open graph.html
 ```
-
-For the real pipeline you need an OpenAI-compatible LLM endpoint —
-a local model via Ollama / llama.cpp / vLLM, or a cheap remote
-model. Configure and run the numbered pipeline against the planted
-test codebase:
-
-```sh
-export CERES_LLM_BASE_URL=http://127.0.0.1:11434/v1   # Ollama default
-export CERES_LLM_MODEL=llama3.1                        # your model
-python3 poc/scripts/run-all.py
-```
-
-Or drive each step yourself — `01-sync-flags` → `02-explore` →
-`03-sweep` → `04-triage` → `05-mine` → `06-work` → `07-search`,
-each with `--help`. See [`poc/TESTCODEBASE.md`](poc/TESTCODEBASE.md)
-for the end-to-end test on a planted-issue codebase and its results.
-
-## Layout
-
-- [`docs/EVIDENCE-AND-GAPS.md`](docs/EVIDENCE-AND-GAPS.md) — proven
-  vs plausible vs severe unproven risks; falsification criteria.
-- [`docs/DESIGN.md`](docs/DESIGN.md) — full design: golden example,
-  embedding evidence and model decision record, architecture, data
-  model, work generation, dedup, open questions. Readable cold.
-- `poc/` — working proof of concept: SQLite graph (`kg.py`), two-tier
-  miner (`miner.py`), numbered pipeline scripts, planted test
-  codebase, deterministic test suite, before/after graph UI.
-  See [`poc/README.md`](poc/README.md).
-- `constellation-lab/sim.py` — two-text cosine-similarity CLI for
-  calibrating intuition about embedding scores.
-
-## Status
-
-Executable specification / proof of concept. The end-to-end loop
-works (ingest → explore → sweep → triage → mine → claim/complete
-real work, scored against planted ground truth). Latest evidence
-(2026-12-29): 90-day longitudinal 33/33 checkpoints at 109 model
-calls (judge 76, splitter 13, triage 9, miner 11), down from 146;
-full planted-codebase simulation clean; 64 deterministic tests
-including model-outage fault injection. Severe unproven risks
-(external validity, judge error rates at scale, entity identity
-through refactors, trust/poisoning, distributed consistency,
-GC/archive, safe execution) are catalogued in
-`docs/EVIDENCE-AND-GAPS.md`.
-
-## License
-
-MIT — see [`LICENSE`](LICENSE).

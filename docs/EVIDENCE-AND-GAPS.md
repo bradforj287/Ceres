@@ -221,3 +221,23 @@ over a single agent, trust/poisoning, distributed consistency,
 GC/roll-ups, and safe execution. The next evidence that matters is
 a larger held-out trial with cost-matched baselines and ablations,
 not another self-designed checkpoint.
+
+## Ceres Lite (2026-12-29)
+
+Direction change: full Ceres is done as a direction, retained as
+lessons learned (`LESSONS-LEARNED.md`). Ceres Lite (`poc/lite/`,
+`LITE-DESIGN.md`, `LITE-ONE-PAGER.md`, `LITE.md`) is the
+stigmergic-core candidate. Headline local model/BGE-M3 evidence:
+arbitrary-observation pairs 29/30 with 0 false merges/splits;
+raytracer replay 136 non-explorer consolidation calls excl. replay
+vs full Ceres 247 on identical explorer input, comparable candidate
+noise; standing full sim clean-ish at 49 calls with idempotent
+second consolidation; longitudinal v1/v2 exposed uncached work-fuzzy
+judging, temporal-supersession, and mined-precondition bugs (fixed;
+v3 rerun pending at writing). Observation writers must never read
+Ceres data (feedback-loop lock-in); decay is simple TTL/cooldown,
+soft-flag only. Remaining gaps unchanged in kind: larger held-out
+validity, judge calibration, precision, trust/poisoning, distributed
+consistency. Next evidence: longitudinal v3, shortlist-vs-agent-only
+clustering economics, larger realistic trial with dummy workflow
+outcomes in the loop.

@@ -1,0 +1,43 @@
+# Ceres Lite (`poc/lite/`)
+
+Same repo as full Ceres, new clearly separated folder — not a new
+repo (the maintainer, 2026-12-29). Rationale: Lite is evaluated *against* full
+Ceres on identical scenarios, sharing the judge, embedder, planted
+codebase, longitudinal simulation, and external-trial harness in
+`poc/`. A separate repo would fork that evidence base; a root-level
+`lite/` would imply a product/library split that the mission
+explicitly excludes. `poc/lite/` keeps the comparison honest and the
+shared code shared.
+
+- **Full Ceres** (`poc/kg.py`, `poc/miner.py`, …): exploratory
+  reference implementation. General graph, six core edge types plus
+  descriptive edges, splitter/triage/miner/sweep roles. It discovered
+  the load-bearing invariants.
+- **Ceres Lite** (this folder): arbitrary-observation-first
+  simplified executable-spec candidate. Entities + atomic
+  observations + candidate work + append-only event log;
+  relationships as foreign keys / ID arrays / canonical pointers /
+  status fields; explicit identity/aliases; one periodic
+  consolidator; judge only for ambiguous duplicate / contradiction /
+  linking / alias / work-duplicate cases; false splits biased over
+  false merges. Work items are candidates for an external
+  investigator/executor workflow, not executed by Ceres itself.
+
+Design: `docs/LITE-DESIGN.md` (stigmergic core) and
+`docs/LITE.md` (implementation + comparison results).
+
+## Layout
+
+| File | What |
+|---|---|
+| `core.py` | LiteKG storage + Consolidator + dispatch/outcome/recall |
+| `longitudinal.py` | 90-day / 33-checkpoint sim, Lite swapped in |
+| `full_sim.py` | Standing planted-codebase full simulation, Lite |
+| `external.py` | Raytracer external trial / replay, Lite |
+| `ablation.py` | No-judge ablation + stateless single-agent baseline |
+| `arbitrary_eval.py` | 30 labeled arbitrary-observation pairs |
+| `../tests/test_lite.py` | Lite invariant tests |
+
+Run from repo root, e.g.
+`python3 poc/lite/longitudinal.py --out /tmp/lite-long`,
+`python3 poc/lite/arbitrary_eval.py --judge local`.
