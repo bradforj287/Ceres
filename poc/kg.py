@@ -28,6 +28,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
 
@@ -241,6 +242,55 @@ _IDENT_RE = re.compile(
     r"|[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*")
 
 
+class ModelUnavailable(RuntimeError):
+    """The model endpoint cannot answer now (transport, server-start,
+    or protocol failure). This is NOT a verdict and NOT a parse
+    failure: callers must defer the operation, preserve its pending
+    state, and retry on a later sweep. ``retryable`` marks transient
+    transport failures worth one immediate retry; configuration and
+    protocol failures are not retried inside the same sweep.
+    ``output_failure`` marks a reachable model whose output could
+    not be parsed — bounded-retry territory, unlike an outage."""
+
+    def __init__(self, message, retryable=False, output_failure=False):
+        super().__init__(message)
+        self.retryable = retryable
+        self.output_failure = output_failure
+
+
+def _normalized_claim_text(text: str) -> str:
+    """Exact-duplicate key: drop the sweep's [observed DATE] prefix,
+    then case/punctuation/whitespace. Two claims with the same key
+    assert the same words; no judge is needed to call them duplicates
+    (entity partitioning has already run before pair judging)."""
+    text = re.sub(r"^\[observed [^\]]+\]\s*", "", text or "")
+    return " ".join(re.findall(r"[a-z0-9_]+", text.lower()))
+
+
+def obviously_atomic(text: str) -> bool:
+    """Deterministic splitter pre-filter (economics, 2026-12-29).
+
+    The model splitter was paid for every new observation, including
+    short single-clause claims it returned unchanged. Skip the call
+    only when the text cannot plausibly bundle claims: one sentence,
+    no semicolon/comma/colon clause joins, no coordinating
+    conjunction, <= 24 words. Anything with clause structure still
+    goes to the model — a missed bundle defeats dedup/contradiction
+    detection, which is exactly what G4 fixed, so this filter is
+    deliberately narrow and every skip is counted in the summary."""
+    t = (text or "").strip()
+    if not t or len(t.split()) > 24:
+        return False
+    if any(c in t for c in ";\n,:"):
+        return False
+    if len(re.findall(r"[.!?](?:\s|$)", t)) > 1:
+        return False
+    if re.search(r"\b(and|but|so|while|whereas|also|additionally|"
+                 r"plus|because|although)\b", t.lower()):
+        return False
+    return True
+
+
 def validate_claims(parent_text: str, claims: list[str]) -> list[str] | None:
     """Grounding guard for splitter output (G4): bounded count, word
     cap per claim, no invented identifiers, no wild expansion beyond
@@ -292,11 +342,12 @@ class LocalModelJudge:
         try:
             urllib.request.urlopen(self.base + "/models", timeout=5)
         except Exception as e:
-            raise RuntimeError(
+            raise ModelUnavailable(
                 f"LLM endpoint {self.base} unreachable ({e}). Start a "
                 "local model server (e.g. `ollama serve`) or set "
                 "CERES_LLM_BASE_URL / CERES_LLM_MODEL, or use "
-                "--judge stub for plumbing-only runs.")
+                "--judge stub for plumbing-only runs.",
+                retryable=True) from e
 
     def close(self):
         pass
@@ -313,9 +364,22 @@ class LocalModelJudge:
             headers["Authorization"] = f"Bearer {key}"
         req = urllib.request.Request(
             self.base + "/chat/completions", data=body, headers=headers)
-        with urllib.request.urlopen(req, timeout=300) as r:
-            d = json.load(r)
-        return d["choices"][0]["message"]["content"]
+        try:
+            with urllib.request.urlopen(req, timeout=300) as r:
+                d = json.load(r)
+            return d["choices"][0]["message"]["content"]
+        except urllib.error.HTTPError as e:
+            raise ModelUnavailable(
+                f"model endpoint HTTP {e.code}",
+                retryable=e.code == 429 or e.code >= 500) from e
+        except (urllib.error.URLError, TimeoutError,
+                ConnectionError) as e:
+            raise ModelUnavailable(
+                f"model endpoint unreachable: {e}",
+                retryable=True) from e
+        except (ValueError, KeyError, IndexError, TypeError) as e:
+            raise ModelUnavailable(
+                f"model endpoint protocol error: {e!r}") from e
 
     def classify(self, a: str, b: str, kind: str = "observation") -> dict:
         if kind == "entity":
@@ -331,9 +395,9 @@ class LocalModelJudge:
             prompt = JUDGE_PROMPT.format(kind="observation", a=a, b=b)
             allowed = {"duplicate", "contradicts", "related", "unrelated"}
         t0 = time.time()
+        self.calls += 1  # attempted calls count in economics
         raw = self._ask(prompt)
         latency = time.time() - t0
-        self.calls += 1
         parsed = parse_verdict(raw, allowed)
         if parsed is None:
             self.parse_failures += 1
@@ -347,9 +411,9 @@ class LocalModelJudge:
         atomic claims. Same server lifecycle as the judge; counted
         separately by callers that account inference by role."""
         t0 = time.time()
+        self.splitter_calls = getattr(self, "splitter_calls", 0) + 1
         raw = self._ask(SPLIT_PROMPT.format(text=text), max_tokens=900)
         latency = time.time() - t0
-        self.splitter_calls = getattr(self, "splitter_calls", 0) + 1
         claims = parse_claims(raw)
         if claims is None:
             self.parse_failures += 1
@@ -1123,9 +1187,20 @@ class KG:
                 if (entity_id and w["entity_id"] and
                         self.canonical_entity_id(w["entity_id"]) != entity_id):
                     continue
-                v = judge.classify(
-                    draft, f"{w['type']}: {w['title']}. {w['description']}",
-                    kind="work_item")
+                try:
+                    v = judge.classify(
+                        draft,
+                        f"{w['type']}: {w['title']}. {w['description']}",
+                        kind="work_item")
+                except ModelUnavailable as e:
+                    # Fuzzy dedup cannot run: defer creation rather
+                    # than risk a duplicate the exact lane missed.
+                    # The miner leaves its dirty hash unset, so the
+                    # proposal is retried next cycle (G6).
+                    return {"action": "deferred_model_unavailable",
+                            "work_item": None, "proposed_id": id,
+                            "title": title,
+                            "skipped": f"model unavailable: {e}"}
                 if v["verdict"] == "duplicate":
                     self._attach_justifications(w["id"], justified_by,
                                                 created_by)
@@ -1712,6 +1787,18 @@ class Sweep:
         self.decisions = []
         self.judged_pairs = []  # (kind, a_id, b_id, verdict, from_cache)
         self.splitter_calls = 0
+        # Economics + resilience accounting (2026-12-29): every
+        # skipped/pruned/deferred model operation is counted and
+        # surfaced in the summary — a skip path that is not auditable
+        # is a silent failure mode.
+        self.verdict_counts = {}
+        self.deterministic_verdicts = 0
+        self.skipped_inactive_pairs = 0
+        self.splitter_prefiltered = 0
+        self.pending_model_operations = 0
+        self.model_available = True
+        self.model_error = None
+        self.degraded_phases = []
         # Sweep date drives the graph clock: all writes this sweep make
         # carry simulated time when a simulation provides `today`.
         if today:
@@ -1727,7 +1814,46 @@ class Sweep:
             (self.run_id, self.now(), action, json.dumps(detail)))
         self.kg.db.commit()
 
+    def _model_failed(self, error, context):
+        """Open the sweep's model circuit breaker (G6): after a
+        transport failure, stop paying for calls to a dead endpoint,
+        log loudly, and leave every pending operation in its
+        pre-sweep state for the next sweep. Never cache the failure
+        as a verdict; never mark work checked."""
+        if self.model_available:
+            self.model_available = False
+            self.model_error = str(error)
+            self.log("model_unavailable",
+                     {"error": str(error), "context": context})
+
+    def _pending_verdict(self, kind, a_id, b_id):
+        self.pending_model_operations += 1
+        self.judged_pairs.append((kind, a_id, b_id, "pending", False))
+        return {"verdict": "unrelated", "confidence": 0.0,
+                "reason": "model unavailable (deferred)",
+                "from_cache": False, "latency_s": 0.0,
+                "parse_failure": False, "model_unavailable": True,
+                "pending": True}
+
     def judge_pair(self, kind, a_id, b_id, a_text, b_text) -> dict:
+        # Deterministic exact-duplicate shortcut (economics): same
+        # normalized words = same claim. Entity partitioning has
+        # already run, so this cannot merge across targets.
+        if kind != "entity_link":
+            na, nb = (_normalized_claim_text(a_text),
+                      _normalized_claim_text(b_text))
+            if na and na == nb:
+                self.deterministic_verdicts += 1
+                self.verdict_counts["duplicate"] = \
+                    self.verdict_counts.get("duplicate", 0) + 1
+                self.judged_pairs.append(
+                    (kind, a_id, b_id, "duplicate", False))
+                return {"verdict": "duplicate", "confidence": 1.0,
+                        "reason": "exact normalized text",
+                        "from_cache": False, "latency_s": 0.0,
+                        "parse_failure": False, "deterministic": True}
+        if not self.model_available:
+            return self._pending_verdict(kind, a_id, b_id)
         ph = _pair_hash(kind, a_id, b_id, a_text, b_text, self.judge.name)
         cached = self.kg.db.execute(
             "SELECT verdict,confidence,attempts,last_attempt FROM judge_cache "
@@ -1755,16 +1881,22 @@ class Sweep:
                  "from_cache": True, "latency_s": 0.0, "parse_failure": False}
         else:
             try:
-                v = self.judge.classify(a_text, b_text, kind=kind)
+                try:
+                    v = self.judge.classify(a_text, b_text, kind=kind)
+                except ModelUnavailable as e:
+                    if not e.retryable:
+                        raise
+                    # One immediate retry for transient transport
+                    # failure; a second failure opens the circuit.
+                    v = self.judge.classify(a_text, b_text, kind=kind)
             except Exception as e:
-                # Judge endpoint failure (G6): fail soft per pair, log,
-                # never cache the failure as a verdict; a re-run with
-                # the judge back up re-judges exactly these pairs.
-                v = {"verdict": "unrelated", "confidence": 0.0,
-                     "reason": f"judge error: {e}", "raw": "",
-                     "latency_s": 0.0, "parse_failure": True}
-                self.log("judge_error", {"kind": kind, "a": a_id,
-                                         "b": b_id, "error": str(e)})
+                # Judge endpoint failure (G6): defer, log, open the
+                # circuit, and NEVER cache the failure — the old code
+                # recorded transport errors as parse failures, so two
+                # sweeps during an outage put the pair into a 30-day
+                # cooldown as if the judge had answered "unrelated".
+                self._model_failed(e, f"judge_pair:{kind}:{a_id}:{b_id}")
+                return self._pending_verdict(kind, a_id, b_id)
             v["from_cache"] = False
             # Parse failures are not verdicts, but they are attempts:
             # record them with a bounded-retry counter instead of
@@ -1789,6 +1921,8 @@ class Sweep:
                      v.get("raw", ""), v.get("latency_s", 0.0), self.now(),
                      self.now()))
             self.kg.db.commit()
+        self.verdict_counts[v["verdict"]] = \
+            self.verdict_counts.get(v["verdict"], 0) + 1
         self.judged_pairs.append((kind, a_id, b_id, v["verdict"], v["from_cache"]))
         return v
 
@@ -1819,21 +1953,61 @@ class Sweep:
         t0 = time.time()
         calls0 = getattr(self.judge, "calls", 0)
         fails0 = getattr(self.judge, "parse_failures", 0)
-        self.judge.start()
+        try:
+            self.judge.start()
+        except Exception as e:
+            # G6 server-start failure: the sweep still runs its
+            # deterministic passes and reports degraded, instead of
+            # raising and leaving operators to guess what state the
+            # graph is in. Model-dependent work stays pending.
+            self._model_failed(e, "judge_start")
+        cand = {"pairs": 0, "neighbors": {}}
+        ent_cand = {"pairs": 0}
+        work_cand = {"pairs": 0, "merged": []}
+        split, linked, derived, transitions, abandoned = [], [], [], [], []
         try:
             lifecycle = self._lifecycle_pass()
-            split = self._split_pass()
-            linked = self._link_unlinked_pass()
             expired = self._expire_claims()
-            cand = self._observation_pass()
-            ent_cand = self._entity_pass()
-            work_cand = self._work_dedup_pass()
-            derived = self._derive_work()
+            split_ran = self.model_available
+            if self.model_available:
+                split = self._split_pass()
+            if self.model_available:
+                linked = self._link_unlinked_pass()
+            if self.model_available:
+                cand = self._observation_pass()
+            if self.model_available:
+                ent_cand = self._entity_pass()
+            if self.model_available:
+                work_cand = self._work_dedup_pass()
+            if self.model_available:
+                derived = self._derive_work()
+            # Blocking on existing/textual contradictions is
+            # deterministic and safe during an outage.
             blocked = self._block_contradicted_work()
-            transitions = self._evaluate_preconditions()
-            abandoned = self._abandon_superseded()
+            if self.model_available:
+                transitions = self._evaluate_preconditions()
+                abandoned = self._abandon_superseded()
+            else:
+                # Do not promote or abandon work while consolidation
+                # is pending: an unjudged contradiction may be
+                # sitting in the pending pairs.
+                self.degraded_phases = [
+                    "split", "link", "observation", "entity",
+                    "work_dedup", "derive", "evaluate", "abandon"]
+                if not split_ran:
+                    # Split pass never ran (startup outage): count
+                    # unchecked claims as pending. If it ran and
+                    # died mid-pass it already counted the rest —
+                    # counting again would double-report.
+                    self.pending_model_operations += self.kg.db.execute(
+                        "SELECT COUNT(*) FROM observations "
+                        "WHERE status='active' AND split_state IS NULL "
+                        "AND parent_id IS NULL").fetchone()[0]
         finally:
-            self.judge.close()
+            try:
+                self.judge.close()
+            except Exception:
+                pass
         summary = {
             "run_id": self.run_id, "judge": self.judge.name,
             "observation_candidate_pairs": cand["pairs"],
@@ -1845,6 +2019,14 @@ class Sweep:
             "decisions": self.decisions,
             "judge_calls": getattr(self.judge, "calls", 0) - calls0,
             "splitter_calls": self.splitter_calls,
+            "splitter_prefiltered": self.splitter_prefiltered,
+            "deterministic_verdicts": self.deterministic_verdicts,
+            "skipped_inactive_pairs": self.skipped_inactive_pairs,
+            "verdict_counts": dict(self.verdict_counts),
+            "model_status": "ok" if self.model_available else "degraded",
+            "model_error": self.model_error,
+            "pending_model_operations": self.pending_model_operations,
+            "degraded_phases": self.degraded_phases,
             "parse_failures": getattr(self.judge, "parse_failures", 0) - fails0,
             "lifecycle": lifecycle, "split_observations": split,
             "linked_observations": linked,
@@ -1934,9 +2116,13 @@ class Sweep:
         valid_until=now; nothing is deleted and the split_from
         descriptive edge keeps the family visible in the graph.
         Split-checked observations are marked, so no-change sweeps
-        pay zero splitter calls. Splitter failure is bounded-retry
-        (2 attempts, then marked atomic and logged loudly), mirroring
-        judge parse-failure handling."""
+        pay zero splitter calls. Obviously-atomic claims are
+        pre-filtered deterministically (counted, see
+        ``obviously_atomic``). Splitter output failure is
+        bounded-retry (2 attempts, then marked atomic and logged
+        loudly); transport failure is different — the observation
+        stays unchecked (split_state NULL) and pending, however many
+        sweeps the outage spans."""
         split = []
         splitter = getattr(self.judge, "split_claims", None)
         if splitter is None:
@@ -1945,7 +2131,7 @@ class Sweep:
             "SELECT * FROM observations WHERE status='active' "
             "AND split_state IS NULL AND parent_id IS NULL "
             "ORDER BY created_at,id").fetchall()
-        for o in rows:
+        for idx, o in enumerate(rows):
             about = [r[0] for r in self.kg.db.execute(
                 "SELECT dst_id FROM edges WHERE src_kind='observation' "
                 "AND src_id=? AND type='about' AND dst_kind='entity'",
@@ -1960,16 +2146,34 @@ class Sweep:
                     "WHERE id=?", (o["id"],))
                 self.kg.db.commit()
                 continue
+            if obviously_atomic(o["text"]):
+                self.splitter_prefiltered += 1
+                self.kg.db.execute(
+                    "UPDATE observations SET split_state='atomic' "
+                    "WHERE id=?", (o["id"],))
+                self.kg.db.commit()
+                self.log("splitter_prefiltered_atomic",
+                         {"observation": o["id"]})
+                continue
             self.splitter_calls += 1
             try:
-                res = splitter(o["text"])
+                try:
+                    res = splitter(o["text"])
+                except ModelUnavailable as e:
+                    if not e.retryable:
+                        raise
+                    self.splitter_calls += 1
+                    res = splitter(o["text"])
             except Exception as e:
-                # Splitter endpoint failure: fail soft per
-                # observation, never mark checked on an error.
-                res = {"claims": None, "parse_failure": True,
-                       "raw": f"splitter error: {e}"}
-                self.log("splitter_error", {"observation": o["id"],
-                                            "error": str(e)})
+                # Transport failure: leave split_state NULL and
+                # split_attempts untouched, open the circuit, and
+                # count this + remaining rows as pending. The old
+                # code counted outages toward the 2-attempt output
+                # bound and then marked the claim atomic — a bundle
+                # silently never split because the server was down.
+                self._model_failed(e, f"split:{o['id']}")
+                self.pending_model_operations += len(rows) - idx
+                break
             claims = (validate_claims(o["text"], res["claims"])
                       if res.get("claims") else None)
             if claims is None:
@@ -2161,6 +2365,13 @@ class Sweep:
                         best = (v["confidence"], e["id"],
                                 round(float(sims[i]), 3),
                                 v.get("reason", ""))
+                    if v.get("pending"):
+                        break
+                    # Economics: candidates are similarity-ordered;
+                    # a confident link on the top candidate makes
+                    # judging the runners-up pure waste.
+                    if best and best[0] >= 0.85:
+                        break
                 if best:
                     conf, eid, sim, reason = best
                     if self.kg.add_edge(
@@ -2237,7 +2448,19 @@ class Sweep:
         pairs = {(a, b, s) for a, b, s in pairs
                  if not about.get(a) or not about.get(b)
                  or about[a] & about[b]}
-        for a, b, sim in sorted(pairs):
+        # Highest similarity first (economics): duplicate merges
+        # happen early, and pairs touching a claim that merged or
+        # was superseded earlier in this pass are then skipped
+        # without a judge call — the canonical claim's pairs carry
+        # the same information. The old lexicographic order paid
+        # for every pair in the precomputed shortlist.
+        for a, b, sim in sorted(pairs, key=lambda p: (-p[2], p[0], p[1])):
+            statuses = {r[0]: r[1] for r in self.kg.db.execute(
+                "SELECT id,status FROM observations WHERE id IN (?,?)",
+                (a, b))}
+            if statuses.get(a) != "active" or statuses.get(b) != "active":
+                self.skipped_inactive_pairs += 1
+                continue
             v = self.judge_pair("observation", a, b, text_of[a], text_of[b])
             verdict, conf = v["verdict"], v["confidence"]
             if verdict == "duplicate" and (
@@ -2342,7 +2565,12 @@ class Sweep:
                     "WHERE canonical_id IS NULL ORDER BY id")]
         text_of = {r[0]: r[1] for r in rows}
         pairs, _ = self.shortlist_pairs(rows, self.entity_floor)
-        for a, b, sim in sorted(pairs):
+        for a, b, sim in sorted(pairs, key=lambda p: (-p[2], p[0], p[1])):
+            if any(r[0] for r in self.kg.db.execute(
+                    "SELECT canonical_id FROM entities WHERE id IN (?,?)",
+                    (a, b))):
+                self.skipped_inactive_pairs += 1
+                continue
             # Never merge two structured-sync entities with canonical IDs:
             # identity there is authoritative, not fuzzy.
             srcs = {r[0]: r[1] for r in self.kg.db.execute(
@@ -2415,7 +2643,7 @@ class Sweep:
         text_of = {r[0]: r[1] for r in rows}
         pairs, _ = self.shortlist_pairs(rows, self.floor)
         judged = 0
-        for a, b, sim in sorted(pairs):
+        for a, b, sim in sorted(pairs, key=lambda p: (-p[2], p[0], p[1])):
             if (a, b) in exact_pairs:
                 continue
             wa = self.kg.db.execute("SELECT * FROM work_items WHERE id=?",

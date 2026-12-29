@@ -209,3 +209,84 @@ their own inference role.
   tests 4/4, sweep-3 idempotent). Longitudinal attempt 3 on final
   code: **33/33, 146 calls**. Suite 55 tests. Local model shutdown
   verified after every run. Detail in `poc/TESTCODEBASE.md`.
+
+## Inference economics + G6 resilience (2026-12-29)
+
+Mission boundary recorded first: Ceres is a validated reference
+implementation / executable specification; the mission concludes
+when that specification exists. Packaging, installation,
+downloadable-library concerns, stable public APIs, and product
+polish are out of scope unless separately approved. Honest
+evidence/gap assessment: `docs/EVIDENCE-AND-GAPS.md` — 33/33 is a
+regression score on checkpoints we designed, not a field result.
+
+Economics mechanisms (each counted in the sweep summary; a skip
+path that is not auditable is a silent failure mode):
+
+- **Inactive-pair skipping + similarity ordering:** pairs are
+  judged highest-similarity first and re-checked for activity
+  before paying; pairs touching claims merged/superseded earlier
+  in the same pass are skipped and counted.
+- **Exact normalized-duplicate shortcut:** identical claim text
+  (modulo date prefix/case/punctuation) is a deterministic
+  duplicate verdict, no judge call. Entity partitioning has
+  already run, so it cannot merge across targets.
+- **Obviously-atomic splitter pre-filter:** short single-clause
+  text (no commas/conjunctions/multi-sentence) skips the splitter
+  model. Deliberately narrow — a missed bundle defeats dedup and
+  contradiction detection, so clause-structured text still pays.
+- **Fuzzy-link early exit:** a confident top candidate
+  (confidence >= 0.85) ends the candidate loop.
+- No floor/top-k change: prior evidence (duplicate sims >= 0.726,
+  contradicts >= 0.617, twin top-3 recall 60%) does not support
+  broader pruning. Related-pair pruning beyond inactive pairs was
+  rejected for the same reason — related verdicts are cheap
+  information loss only if we know which pairs would have been
+  actionable, and we do not.
+
+G6 resilience: transport failure is a distinct type
+(`ModelUnavailable`), never a verdict, never a parse failure.
+Startup outage: deterministic passes only, degraded summary with
+pending counts, no promotion/abandonment while consolidation is
+pending. Mid-sweep death: one transient retry, then circuit
+breaker defers the rest. Splitter outage leaves `split_state`
+NULL, attempts untouched. Triage/miner outages defer without
+saving dirty hashes; miner unparseable output is bounded-retry
+then loud give-up, never "no work". Fuzzy work dedup defers
+creation rather than risk a duplicate. Bugs fixed: transport
+errors cached as parse failures (30-day cooldown poisoning),
+splitter outage attempts marking bundles atomic, miner dirty hash
+saved before proposing (silent skip forever), miner garbage
+output read as empty proposal list. 9 fault-injection tests
+(`TestModelOutageG6`); suite 55 -> 64.
+
+Results (2026-12-29, mini, local model + BGE-M3):
+
+- **Longitudinal: 33/33, 109 calls** (judge 76, splitter 13,
+  triage 9, miner 11; 86 embedding texts) vs 146 before
+  (judge 110, splitter 16) — **total -25%, judge -31%**,
+  no checkpoint regression, no-change/repeat sweeps still zero
+  calls. Accounting: 5 deterministic duplicate verdicts, 22
+  inactive pairs skipped, 3 splitter pre-filters. Edge census:
+  about 88, affects 5, contradicts 5, depends_on 2, duplicates
+  11, justifies 38, related 39, split_from 34. Honest tradeoff:
+  related edges fell 61 -> 39 because inactive pairs are no
+  longer judged; related is descriptive (no code branches on
+  it), but the graph is less completely annotated than before.
+  Report: `poc/longitudinal-results/local-2026-12-29-econ-g6.md`.
+- Stub inner loop: 33/33 canonical (48 calls) and paraphrase
+  (45 calls).
+- **Full run-all simulation (final code): clean.** Sync 5
+  entities / 4 work, re-sync 0/0; explorers 6+6 obs (10 split
+  into 24 atomic claims); sweep judge **24 calls** (was 44),
+  0 parse failures; triage 6/7 (trap skipped); miner 7 proposals
+  -> 4 created, 3 exact-merged; sweep 2 judge 2 calls (1 parse
+  failure); working agent completed JK-2005, codebase tests 4/4;
+  search `legacy_status_code` work #1. Final work (10): blocked
+  JK-2001, JK-2003, JK-2004, `legacy_status_code`,
+  `legacy_user_id`; ready 3 migrations + dead module; done
+  JK-2005. No trap work. Sweep 3: judge 8 calls on the resolution
+  observation (1 parse failure), resolution split + linked, no
+  work-state changes. Edge census: about 57, duplicates 6,
+  justifies 28, related 10, split_from 28; zero legacy types.
+  local model shut down, no listener verified after every run.

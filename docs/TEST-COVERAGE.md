@@ -67,7 +67,7 @@ planted codebase with real embeddings and a real judge model;
 | 33 | Search excludes duplicate work; status surfaced | unit | `TestSearchAndCaps` (added) |
 | 34 | Search over entities + work kinds (not just observations) | e2e only | e2e `legacy_user_id` search; no unit assertion on kind mixing |
 | 35 | Judge parse failure → unrelated + counted | unit | `TestJudgeFailurePaths` (added) |
-| 36 | Judge endpoint down / server fails to start | unit (partial) | G6 partial 2026-12-28: per-pair judge errors fail soft, logged, never cached; parse failures not cached (`test_judge_parse_failure_not_cached`). Server-start failure still raises |
+| 36 | Judge endpoint down / server fails to start | unit (partial) | G6 implemented 2026-12-29: startup + mid-sweep outage defer loudly, pending state preserved, recovery completes (`TestModelOutageG6`, 9 tests) |
 | 37 | Verdict cache: re-sweep makes zero judge calls | unit | `TestJudgeFailurePaths.test_verdict_cache_avoids_second_judge_call` (added) |
 | 38 | Sweep idempotence (second sweep: no decisions) | unit + e2e | `TestSweep.test_sweep_idempotent` |
 | 39 | Explorer search-before-write | e2e only | 02-explore; behavior is prompt/script-level, not library-enforced |
@@ -160,7 +160,21 @@ mid-work. For multi-agent coordination this is core, not polish.
 *Needed:* claim only from `ready`, atomic claim transition, claim
 lease/expiry returning work to `ready`; deterministic tests for each.
 
-**G6 — Judge endpoint failure. PARTIAL 2026-12-28** (per-pair fail-soft; start failure still raises). Original gap: If the local model server
+**G6 — Judge endpoint failure. IMPLEMENTED 2026-12-29.** Transport
+failure is a distinct type (`ModelUnavailable`), never a verdict and
+never a parse failure: startup outage runs deterministic passes only
+and reports degraded with pending counts; mid-sweep death opens a
+circuit breaker (one transient retry, then defer); splitter outage
+leaves `split_state` NULL with attempts untouched; triage/miner
+outages defer without saving dirty hashes; miner unparseable output
+is bounded-retry then loud give-up, never "no work"; fuzzy work
+dedup defers creation rather than risking a duplicate; promotion/
+abandonment pause while consolidation is pending. 9 fault-injection
+tests (`TestModelOutageG6`, suite 55 → 64). Bugs this fixed: transport
+errors cached as parse failures (30-day cooldown poisoning), splitter
+outage attempts marking bundles atomic, miner dirty hash saved before
+proposing (silent skip forever), miner garbage output read as empty.
+Original gap: If the local model server
 is down or dies mid-sweep, behavior is an unhandled exception partway
 through a sweep — after some edges/decisions already committed.
 *Needed:* decide fail-fast vs partial-sweep-with-log; test with a

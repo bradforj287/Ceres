@@ -413,3 +413,49 @@ family-aware contradiction resolution.
   blocking now operate on claim-level justifies edges (38 in the
   longitudinal DB, 28 in full sim); prose-in-work-item would lose
   which atomic claim justifies which work when a bundle splits.
+
+## 2026-12-29 — inference economics + G6 resilience (local model complete)
+
+Mission boundary recorded in README/DESIGN: validated reference
+implementation / executable specification is the P0 and the
+mission endpoint; no packaging/install/library/stable-API/product
+work. Evidence/gap assessment in `docs/EVIDENCE-AND-GAPS.md`
+(proven vs plausible vs severe unproven risks; 33/33 is a
+self-designed regression score, not a field result).
+
+- **Economics:** inactive-pair skipping with similarity ordering,
+  exact normalized-duplicate shortcut, obviously-atomic splitter
+  pre-filter, fuzzy-link early exit. All skips counted in the
+  sweep summary. No floor/top-k change (evidence does not support
+  broader pruning).
+- **G6:** `ModelUnavailable` transport type; startup outage =
+  deterministic passes + degraded summary + pending counts, no
+  promotion/abandonment; mid-sweep circuit breaker with one
+  transient retry; splitter/triage/miner deferral preserves
+  pending state and dirty hashes; miner garbage output bounded
+  then loud. Bugs fixed: transport-as-parse-failure cache
+  poisoning, splitter outage marking bundles atomic, miner hash
+  saved pre-propose, miner garbage read as empty. Suite 55 -> 64
+  (9 fault-injection tests).
+- **local model longitudinal: 33/33, 109 calls** (judge 76, splitter
+  13, triage 9, miner 11; 86 embedding texts) vs 146 before
+  (judge 110, splitter 16): total -25%, judge -31%. Accounting:
+  5 deterministic verdicts, 22 inactive pairs skipped, 3 splitter
+  pre-filters. Census: about 88, affects 5, contradicts 5,
+  depends_on 2, duplicates 11, justifies 38, related 39 (was 61 —
+  inactive pairs no longer judged; descriptive loss, documented),
+  split_from 34. No-change/repeat sweeps zero calls. Report:
+  `poc/longitudinal-results/local-2026-12-29-econ-g6.md`.
+- **Stub inner loop:** 33/33 canonical (48 calls), 33/33
+  paraphrase (45 calls).
+- **Full run-all: clean.** Sync 5/4, re-sync 0/0; explorers 6+6
+  (10 split into 24 claims); sweep judge 24 calls (was 44),
+  0 parse failures; triage 6/7 trap skipped; miner 7 -> 4 created
+  / 3 exact-merged; sweep 2 judge 2 (1 parse failure); working
+  agent JK-2005 done, tests 4/4; search work #1. Final 10 work:
+  blocked JK-2001/2003/2004 + both legacy fields, ready 3
+  migrations + dead module, done JK-2005, no trap work. Sweep 3:
+  judge 8 (1 parse failure), resolution split+linked, no
+  work-state changes. Census: about 57, duplicates 6, justifies
+  28, related 10, split_from 28; zero legacy types.
+- local model shut down and verified no listener after every run.

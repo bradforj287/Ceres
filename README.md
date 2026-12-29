@@ -45,6 +45,27 @@ Core ideas, each measured rather than asserted (see
 - **Authority split.** Deterministic sources auto-create work; judged
   claims only propose it. Contradicted work blocks until resolution.
 
+## Mission: executable specification
+
+Ceres is a **validated reference implementation / executable
+specification**, not a downloadable library or installable
+product. The P0 — and the point at which the mission concludes —
+is an artifact that proves the architecture, measures
+practicality (inference economics, failure behavior, idempotence),
+eliminates load-bearing ambiguities, and packages the evidence
+and design rationale so a real implementer can rewrite the system
+for their own stack. Packaging, installation, stable public
+APIs, hosted-service/product polish, and making Ceres run as-is
+for adopters are explicitly out of scope unless separately
+approved. Optimize for invariants, algorithms, schemas,
+simulations, failure modes, economics, and portability rationale.
+
+What is proven vs merely plausible vs severely unproven — and
+what evidence would falsify the approach — is in
+[`docs/EVIDENCE-AND-GAPS.md`](docs/EVIDENCE-AND-GAPS.md). Read it
+before citing any score: simulation scores here are regression
+results on designed checkpoints, not field results.
+
 ## Quickstart
 
 ```sh
@@ -78,6 +99,8 @@ for the end-to-end test on a planted-issue codebase and its results.
 
 ## Layout
 
+- [`docs/EVIDENCE-AND-GAPS.md`](docs/EVIDENCE-AND-GAPS.md) — proven
+  vs plausible vs severe unproven risks; falsification criteria.
 - [`docs/DESIGN.md`](docs/DESIGN.md) — full design: golden example,
   embedding evidence and model decision record, architecture, data
   model, work generation, dedup, open questions. Readable cold.
@@ -90,11 +113,17 @@ for the end-to-end test on a planted-issue codebase and its results.
 
 ## Status
 
-Proof of concept. The end-to-end loop works (ingest → explore →
-sweep → triage → mine → claim/complete real work, scored against
-planted ground truth), and the design doc records what is proven,
-what is measured, and what is still an open question — trust
-weighting and contradiction-resolution policy chief among them.
+Executable specification / proof of concept. The end-to-end loop
+works (ingest → explore → sweep → triage → mine → claim/complete
+real work, scored against planted ground truth). Latest evidence
+(2026-12-29): 90-day longitudinal 33/33 checkpoints at 109 model
+calls (judge 76, splitter 13, triage 9, miner 11), down from 146;
+full planted-codebase simulation clean; 64 deterministic tests
+including model-outage fault injection. Severe unproven risks
+(external validity, judge error rates at scale, entity identity
+through refactors, trust/poisoning, distributed consistency,
+GC/archive, safe execution) are catalogued in
+`docs/EVIDENCE-AND-GAPS.md`.
 
 ## License
 

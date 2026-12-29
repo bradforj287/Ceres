@@ -19,6 +19,11 @@ import hashlib
 import json
 import re
 
+try:
+    from kg import ModelUnavailable
+except ImportError:  # pragma: no cover - package-style import
+    from .kg import ModelUnavailable
+
 SIGNALS = ["deprecat", "dead code", "unused", "duplicat", "remove",
            "stale", "legacy", "kill switch", "migrat", "cleanup",
            "no longer", "obsolete", "copied"]
@@ -104,7 +109,19 @@ def triage(kg, classifier=heuristic_triage):
                             "observations": len(obs), "cached": True})
             continue
         else:
-            verdict = classifier(dict(e), obs)
+            try:
+                verdict = classifier(dict(e), obs)
+            except ModelUnavailable as exc:
+                # G6: defer without touching the dirty hash or the
+                # previous verdict — the entity is retried next
+                # cycle, and the deferral is loud in the result.
+                results.append({"entity": e["id"],
+                                "action": "deferred_model_unavailable",
+                                "worth_mining": attrs0.get(
+                                    "worth_mining", False),
+                                "observations": len(obs),
+                                "skipped": f"model unavailable: {exc}"})
+                continue
         attrs = json.loads(e["attrs"] or "{}")
         attrs["worth_mining"] = verdict["worth_mining"]
         attrs["triage"] = verdict
@@ -176,13 +193,18 @@ class LocalModelMiner:
             f"Entity: {entity['id']} ({entity['kind']}) {entity['name']}. "
             f"{entity['description']}\nObservations:\n{obs}",
             max_tokens=900)
-        m = re.search(r"\[.*\]", re.sub(r"```(?:json)?", "", raw), re.S)
+        m = re.search(r"\[.*\]", re.sub(r"```(?:json)?", "", raw or ""), re.S)
         if not m:
-            return []
+            # Unparseable is not "no work": raise as an output
+            # failure so mine() defers (bounded) instead of marking
+            # the entity mined and silently skipping it forever.
+            raise ModelUnavailable("miner output unparseable",
+                                   output_failure=True)
         try:
             items = json.loads(m.group(0))
-        except Exception:
-            return []
+        except Exception as exc:
+            raise ModelUnavailable("miner output unparseable",
+                                   output_failure=True) from exc
         return [i for i in items if isinstance(i, dict) and i.get("title")]
 
 
@@ -222,12 +244,32 @@ def mine(kg, miner, judge=None):
                               "action": "skipped_unchanged",
                               "skipped": "unchanged since last mine"})
             continue
-        attrs["mined_hash"] = mine_hash
-        kg.db.execute("UPDATE entities SET attrs=? WHERE id=?",
-                      (json.dumps(attrs), e["id"]))
-        kg.db.commit()
+        # G6: the dirty hash is saved only AFTER mining succeeds.
+        # The old code saved it before proposing, so a model outage
+        # (or unparseable output) marked the entity mined and it was
+        # silently skipped until its observations changed.
+        try:
+            raw_proposals = miner.propose(dict(e), obs)
+        except ModelUnavailable as exc:
+            if exc.output_failure:
+                attempts = int(attrs.get("miner_output_attempts", 0)) + 1
+                attrs["miner_output_attempts"] = attempts
+                if attempts >= 2:
+                    attrs["mined_hash"] = mine_hash
+                    action = "deferred_output_failure_giving_up"
+                else:
+                    action = "deferred_output_failure"
+                kg.db.execute("UPDATE entities SET attrs=? WHERE id=?",
+                              (json.dumps(attrs), e["id"]))
+                kg.db.commit()
+            else:
+                action = "deferred_model_unavailable"
+            proposals.append({"entity": e["id"], "action": action,
+                              "skipped": f"model unavailable: {exc}"})
+            continue
         gen = int(attrs.get("generation", 1))
-        for p in miner.propose(dict(e), obs):
+        deferred = False
+        for p in raw_proposals:
             slug = re.sub(r"[^a-z0-9]+", "-", p["title"].lower()).strip("-")[:60]
             wid = f"work:mined-{slug}" + (f"-g{gen}" if gen > 1 else "")
             pre, status = [], "proposed"
@@ -258,7 +300,15 @@ def mine(kg, miner, judge=None):
                 preconditions=pre, status=status,
                 justified_by=justified,
                 description=p.get("description", ""), judge=judge)
+            if res.get("action") == "deferred_model_unavailable":
+                deferred = True
             proposals.append({"entity": e["id"],
                               "blocked_reason": p.get("blocked_reason"),
                               **res})
+        if not deferred:
+            attrs["mined_hash"] = mine_hash
+            attrs.pop("miner_output_attempts", None)
+            kg.db.execute("UPDATE entities SET attrs=? WHERE id=?",
+                          (json.dumps(attrs), e["id"]))
+            kg.db.commit()
     return proposals

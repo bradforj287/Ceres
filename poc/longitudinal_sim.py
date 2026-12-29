@@ -101,16 +101,16 @@ class CountingJudge:
         pass
 
     def classify(self, a, b, kind="observation"):
+        self.calls += 1  # attempted calls count, incl. outages
         v = self.inner.classify(a, b, kind=kind)
-        self.calls += 1
         self.parse_failures = getattr(self.inner, "parse_failures", 0)
         return v
 
     def split_claims(self, text):
         # G4 splitter role (2026-12-29): counted separately from the
         # pair judge so decomposition economics are visible.
-        v = self.inner.split_claims(text)
         self.splitter_calls += 1
+        v = self.inner.split_claims(text)
         self.parse_failures = getattr(self.inner, "parse_failures", 0)
         return v
 
@@ -246,6 +246,11 @@ class Sim:
             rec["cache_hits"] = sum(1 for p in result["judged_pairs"]
                                     if p[4])
             rec["pairs_considered"] = len(result["judged_pairs"])
+            for k in ("splitter_prefiltered", "deterministic_verdicts",
+                      "skipped_inactive_pairs", "verdict_counts",
+                      "model_status", "pending_model_operations"):
+                if k in result:
+                    rec[k] = result[k]
         rec["model_calls"] = (rec["judge_calls"] + rec["splitter_calls"]
                               + rec["triage_calls"] + rec["miner_calls"])
         self.phases.append(rec)

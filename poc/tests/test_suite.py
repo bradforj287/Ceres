@@ -732,7 +732,7 @@ class TestLongitudinal20261228(KGTest):
 
     def test_stale_suppressed_reintroduction_fresh_work(self):
         self.seed_field()
-        kgmod.Sweep(self.kg, kgmod.StubJudge(), today="2027-01-02").run()
+        kgmod.Sweep(self.kg, kgmod.StubJudge()).run()
         wid = "work:remove-user_profile.legacy_user_id"
         self.assertEqual(self.work(wid)["status"], "blocked")
         self.kg.observe(
@@ -992,7 +992,7 @@ class TestClaimSplitting20261229(KGTest):
 
     def test_twin_bundles_partial_merge(self):
         self.seed(); self.bundle_a()
-        kgmod.Sweep(self.kg, kgmod.StubJudge(), today="2027-01-03").run()
+        kgmod.Sweep(self.kg, kgmod.StubJudge()).run()
         self.kg.observe(
             "obs:b",
             "orders.legacy_discount_code is deprecated, superseded by "
@@ -1041,7 +1041,7 @@ class TestClaimSplitting20261229(KGTest):
 
     def test_family_resolution_preserves_factual_sibling(self):
         self.seed(); self.bundle_a()
-        kgmod.Sweep(self.kg, kgmod.StubJudge(), today="2027-01-03").run()
+        kgmod.Sweep(self.kg, kgmod.StubJudge()).run()
         self.kg.observe(
             "obs:keep",
             "legacy_discount_code must be kept indefinitely for tax "
@@ -1249,6 +1249,158 @@ class TestLocalModelG4Findings20261229(KGTest):
         self.assertIn("obs:bundle", hist)
         self.assertFalse(any("#" in h for h in hist),
                          f"split children in historical search: {hist}")
+
+
+class TestModelOutageG6(KGTest):
+    """G6: model unavailable must defer, never corrupt or silently
+    skip. Transport failure is not a verdict and not a parse
+    failure; pending state survives to a recovery sweep."""
+
+    def seed(self):
+        self.kg.add_entity("field:legacy_code", "field", "legacy_code",
+                           "legacy code column")
+        self.kg.observe(
+            "obs:bundle",
+            "legacy_code is deprecated and removable. Reporting still "
+            "reads legacy_code for exports.",
+            author="explorer", about=("field:legacy_code",),
+            created_at="2027-01-02T12:00:00+00:00")
+        self.kg.observe(
+            "obs:dup", "legacy_code column is deprecated; it can be removed.",
+            author="explorer", about=("field:legacy_code",),
+            created_at="2027-01-02T13:00:00+00:00")
+
+    def obs_row(self, oid):
+        return dict(self.kg.db.execute(
+            "SELECT * FROM observations WHERE id=?", (oid,)).fetchone())
+
+    def test_startup_outage_degrades_and_preserves_pending(self):
+        self.seed()
+        class DownJudge(kgmod.StubJudge):
+            def start(self):
+                raise kgmod.ModelUnavailable("server down", retryable=True)
+        r = kgmod.Sweep(self.kg, DownJudge()).run()
+        self.assertEqual(r["model_status"], "degraded")
+        self.assertGreater(r["pending_model_operations"], 0)
+        # nothing split, nothing marked atomic, no cache poisoning
+        self.assertIsNone(self.obs_row("obs:bundle")["split_state"])
+        self.assertEqual(self.kg.db.execute(
+            "SELECT COUNT(*) FROM judge_cache").fetchone()[0], 0)
+        # recovery sweep completes the deferred work
+        r2 = kgmod.Sweep(self.kg, kgmod.StubJudge(),
+                         today="2027-01-03").run()
+        self.assertEqual(r2["model_status"], "ok")
+        self.assertEqual(self.obs_row("obs:bundle")["split_state"], "split")
+
+    def test_mid_sweep_death_no_cache_poisoning_then_recovery(self):
+        self.seed()
+        class DyingJudge(kgmod.StubJudge):
+            def classify(self, a, b, kind="observation"):
+                raise kgmod.ModelUnavailable("died", retryable=True)
+        r = kgmod.Sweep(self.kg, DyingJudge()).run()
+        self.assertEqual(r["model_status"], "degraded")
+        # transport failures never enter the verdict cache (the old
+        # code cached them as parse failures -> 30-day cooldown)
+        self.assertEqual(self.kg.db.execute(
+            "SELECT COUNT(*) FROM judge_cache").fetchone()[0], 0)
+        r2 = kgmod.Sweep(self.kg, kgmod.StubJudge(),
+                         today="2027-01-03").run()
+        self.assertEqual(r2["model_status"], "ok")
+
+    def test_splitter_outage_leaves_split_state_null(self):
+        self.seed()
+        class SplitDown(kgmod.StubJudge):
+            def split_claims(self, text):
+                raise kgmod.ModelUnavailable("down", retryable=True)
+        kgmod.Sweep(self.kg, SplitDown()).run()
+        row = self.obs_row("obs:bundle")
+        self.assertIsNone(row["split_state"])
+        self.assertEqual(row["split_attempts"], 0)
+        kgmod.Sweep(self.kg, kgmod.StubJudge()).run()
+        self.assertEqual(self.obs_row("obs:bundle")["split_state"], "split")
+
+    def test_exact_duplicate_costs_no_judge_call(self):
+        self.kg.add_entity("field:x", "field", "x", "x field")
+        self.kg.observe("obs:1", "field x is deprecated",
+                        author="a", about=("field:x",))
+        self.kg.observe("obs:2", "Field x is deprecated.",
+                        author="b", about=("field:x",))
+        judge = kgmod.StubJudge()
+        r = kgmod.Sweep(self.kg, judge).run()
+        self.assertEqual(judge.calls, 0)
+        self.assertGreaterEqual(r["deterministic_verdicts"], 1)
+
+    def test_obviously_atomic_skips_splitter_bundle_does_not(self):
+        self.assertTrue(kgmod.obviously_atomic("field x is deprecated"))
+        self.assertFalse(kgmod.obviously_atomic(
+            "field x is deprecated and reporting still reads it"))
+        self.assertFalse(kgmod.obviously_atomic(
+            "field x is deprecated. Reporting still reads it."))
+
+    def test_triage_outage_defers_and_retries(self):
+        self.kg.add_entity("field:x", "field", "x", "x field")
+        self.kg.observe("obs:1", "field x is deprecated and removable",
+                        author="a", about=("field:x",))
+        def down(e, obs):
+            raise kgmod.ModelUnavailable("down", retryable=True)
+        r = miner.triage(self.kg, down)
+        self.assertEqual(r[0]["action"], "deferred_model_unavailable")
+        attrs = json.loads(self.kg.db.execute(
+            "SELECT attrs FROM entities WHERE id='field:x'"
+        ).fetchone()[0] or "{}")
+        self.assertNotIn("triage_obs_hash", attrs)
+        r2 = miner.triage(self.kg, miner.heuristic_triage)
+        self.assertNotEqual(r2[0].get("action"), "deferred_model_unavailable")
+
+    def test_miner_outage_does_not_save_dirty_hash(self):
+        self.kg.add_entity("field:x", "field", "x", "x field")
+        self.kg.observe("obs:1", "field x is deprecated and removable",
+                        author="a", about=("field:x",))
+        miner.triage(self.kg, miner.heuristic_triage)
+        class DownMiner:
+            def propose(self, e, obs):
+                raise kgmod.ModelUnavailable("down", retryable=True)
+        r = miner.mine(self.kg, DownMiner())
+        self.assertEqual(r[0]["action"], "deferred_model_unavailable")
+        attrs = json.loads(self.kg.db.execute(
+            "SELECT attrs FROM entities WHERE id='field:x'"
+        ).fetchone()[0] or "{}")
+        self.assertNotIn("mined_hash", attrs)
+        # recovery: stub miner now actually mines it
+        r2 = miner.mine(self.kg, miner.StubMiner())
+        self.assertTrue(any(x.get("action") in ("created", "merged")
+                            for x in r2), r2)
+
+    def test_miner_output_failure_bounded_and_loud(self):
+        self.kg.add_entity("field:x", "field", "x", "x field")
+        self.kg.observe("obs:1", "field x is deprecated and removable",
+                        author="a", about=("field:x",))
+        miner.triage(self.kg, miner.heuristic_triage)
+        class GarbageMiner:
+            def propose(self, e, obs):
+                raise kgmod.ModelUnavailable(
+                    "unparseable", output_failure=True)
+        r1 = miner.mine(self.kg, GarbageMiner())
+        self.assertEqual(r1[0]["action"], "deferred_output_failure")
+        r2 = miner.mine(self.kg, GarbageMiner())
+        self.assertEqual(r2[0]["action"],
+                         "deferred_output_failure_giving_up")
+
+    def test_work_dedup_judge_outage_defers_creation(self):
+        self.kg.add_entity("field:x", "field", "x", "x field")
+        self.kg.add_entity("field:y", "field", "y", "y field")
+        self.kg.propose_work("work:remove-x", "remove_field",
+                             "Remove deprecated legacy_code column",
+                             entity_id="field:x")
+        class DownJudge(kgmod.StubJudge):
+            def classify(self, a, b, kind="observation"):
+                raise kgmod.ModelUnavailable("down", retryable=True)
+        res = self.kg.propose_work_deduped(
+            "work:remove-x-2", "migration",
+            "Deprecated legacy_code column cleanup",
+            entity_id="field:x", judge=DownJudge())
+        self.assertEqual(res["action"], "deferred_model_unavailable")
+        self.assertIsNone(self.work("work:remove-x-2"))
 
 
 if __name__ == "__main__":

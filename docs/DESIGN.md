@@ -3,6 +3,33 @@
 *Status: proof of concept, Dec 2026. Companion code: `constellation-lab/`
 (embedding experiment) and `poc/` (working system demo).*
 
+## Mission: executable specification (locked in Dec 29, 2026)
+
+Ceres is a **validated reference implementation / executable
+specification**. The P0 — and the point at which the mission
+concludes — is an artifact that:
+
+1. **Proves the architecture** end to end (structured golden path +
+   fuzzy observation mining sharing one graph).
+2. **Measures practicality**: inference economics by role, latency,
+   failure behavior, idempotence — with dated simulation evidence,
+   not assertions.
+3. **Eliminates load-bearing ambiguities**: every design question
+   that would change an implementer's decisions is answered in the
+   docs or explicitly parked with the evidence for/against.
+4. **Packages the evidence and design rationale** so a real
+   implementer can rewrite the system for their own stack (the
+   expected path: a hyper-customized internal stack will not run
+   this code as-is, and is not asked to).
+
+Explicitly **out of scope** unless separately approved: packaging,
+installation, downloadable-library concerns, stable public APIs,
+hosted-service/product polish, and making Ceres run as-is for
+adopters. Optimize instead for invariants, algorithms, schemas,
+simulations, failure modes, inference economics, and portability
+rationale. Going further than the executable specification is not
+opposed — it is simply outside the current mission.
+
 ## The golden example
 
 > "The golden example is feature flags being added to the system. Then a

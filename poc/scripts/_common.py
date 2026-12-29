@@ -4,6 +4,7 @@ import json
 import os
 import re
 import sys
+import urllib.error
 import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -46,8 +47,19 @@ def llm_ask(prompt, max_tokens=1800):
         headers["Authorization"] = f"Bearer {key}"
     req = urllib.request.Request(BASE + "/chat/completions", data=body,
                                  headers=headers)
-    with urllib.request.urlopen(req, timeout=600) as r:
-        return json.load(r)["choices"][0]["message"].get("content") or ""
+    try:
+        with urllib.request.urlopen(req, timeout=600) as r:
+            return json.load(r)["choices"][0]["message"].get("content") or ""
+    except urllib.error.HTTPError as e:
+        raise kgmod.ModelUnavailable(
+            f"model endpoint HTTP {e.code}",
+            retryable=e.code == 429 or e.code >= 500) from e
+    except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+        raise kgmod.ModelUnavailable(
+            f"model endpoint unreachable: {e}", retryable=True) from e
+    except (ValueError, KeyError, IndexError, TypeError) as e:
+        raise kgmod.ModelUnavailable(
+            f"model endpoint protocol error: {e!r}") from e
 
 
 class LLMSession:
@@ -57,7 +69,14 @@ class LLMSession:
 
     def __enter__(self):
         self.judge = kgmod.LocalModelJudge()
-        self.judge.start()
+        self.available = True
+        try:
+            self.judge.start()
+        except kgmod.ModelUnavailable as e:
+            # G6: enter degraded; triage/mine/sweep defer loudly
+            # instead of the pipeline dying at server start.
+            self.available = False
+            print(f"MODEL UNAVAILABLE (degraded): {e}", flush=True)
         return self
 
     def __exit__(self, *exc):
