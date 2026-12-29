@@ -26,7 +26,10 @@ except ImportError:  # pragma: no cover - package-style import
 
 SIGNALS = ["deprecat", "dead code", "unused", "duplicat", "remove",
            "stale", "legacy", "kill switch", "migrat", "cleanup",
-           "no longer", "obsolete", "copied"]
+           "no longer", "obsolete", "copied", "incorrect", "always 1",
+           "divides by zero", "divide by zero", "data race", "throws",
+           "misspell", "commented out", "hardcoded", "never called",
+           "no callers", "notimplemented", "internal jdk"]
 
 
 def _non_negated_deprecated(text):
@@ -108,6 +111,15 @@ def triage(kg, classifier=heuristic_triage):
             results.append({"entity": e["id"], **attrs0["triage"],
                             "observations": len(obs), "cached": True})
             continue
+        elif heuristic_triage(dict(e), obs)["worth_mining"]:
+            # Signal-first economics (external trial): local model triage
+            # said yes to 22/24 real entities, paying 24 calls to skip
+            # 2. Deterministic maintenance signals are sufficient for
+            # the cheap bit; reserve model triage for signal-free
+            # entities where recall is actually in question.
+            verdict = {"worth_mining": True,
+                       "signals": heuristic_triage(dict(e), obs)["signals"],
+                       "classifier": "signal-first"}
         else:
             try:
                 verdict = classifier(dict(e), obs)
@@ -185,13 +197,24 @@ class LocalModelMiner:
             "propose work from 'not deprecated' claims. Respect "
             "contradictions: if observations "
             "disagree about removing something, propose the work as "
-            "blocked and say why. Reply with ONLY a JSON array (possibly "
+            "blocked and say why. If they identify the same defect "
+            "and remedy but disagree only on a derived detail or "
+            "consequence, propose the shared remedy unblocked and "
+            "note the discrepancy in its description. Do not "
+            "generalize absence in assigned "
+            "files to global dead code: if evidence is scoped ('in the "
+            "assigned files'), propose investigation, not removal. "
+            "Aliases listed for the entity are already-resolved renames; "
+            "never propose renaming an alias to the canonical name. "
+            "Propose at most 3 items, correctness first. "
+            "Reply with ONLY a JSON array (possibly "
             "empty), each item: {\"type\": \"flag-removal|field-removal|"
             "cleanup|migration|investigation\", \"title\": \"...\", "
             "\"description\": \"one sentence\", \"blocked_reason\": "
             "null or \"why it cannot start yet\"}.\n"
             f"Entity: {entity['id']} ({entity['kind']}) {entity['name']}. "
-            f"{entity['description']}\nObservations:\n{obs}",
+            f"{entity['description']} Aliases: "
+            f"{entity.get('aliases') or []}\nObservations:\n{obs}",
             max_tokens=900)
         m = re.search(r"\[.*\]", re.sub(r"```(?:json)?", "", raw or ""), re.S)
         if not m:
@@ -205,7 +228,7 @@ class LocalModelMiner:
         except Exception as exc:
             raise ModelUnavailable("miner output unparseable",
                                    output_failure=True) from exc
-        return [i for i in items if isinstance(i, dict) and i.get("title")]
+        return [i for i in items if isinstance(i, dict) and i.get("title")][:3]
 
 
 def mine(kg, miner, judge=None):
@@ -230,15 +253,15 @@ def mine(kg, miner, judge=None):
                if o["status"] == "active"]
         if not obs:
             continue
-        # Dirty tracking: unchanged active set + unchanged open work
-        # => zero miner inference this cycle.
-        open_sig = "|".join(sorted(
-            f"{r[0]}:{r[1]}" for r in kg.db.execute(
-                "SELECT id,status FROM work_items WHERE entity_id=? "
-                "AND status IN ('proposed','ready','blocked','claimed')",
-                (e["id"],))))
+        # Dirty tracking: unchanged active observation set (same
+        # generation) => zero miner inference this cycle. Open-work
+        # status is deliberately excluded: proposed->ready flips
+        # after every sweep made every entity look dirty and the
+        # miner re-proposed the same work each cycle (external
+        # trial: 22 miner calls to rediscover existing work).
         mine_hash = hashlib.sha256(
-            (_obs_hash(obs) + "|" + open_sig).encode()).hexdigest()[:16]
+            (_obs_hash(obs) + "|g" +
+             str(attrs.get("generation", 1))).encode()).hexdigest()[:16]
         if attrs.get("mined_hash") == mine_hash:
             proposals.append({"entity": e["id"],
                               "action": "skipped_unchanged",
@@ -249,7 +272,11 @@ def mine(kg, miner, judge=None):
         # (or unparseable output) marked the entity mined and it was
         # silently skipped until its observations changed.
         try:
-            raw_proposals = miner.propose(dict(e), obs)
+            entity = dict(e)
+            entity["aliases"] = [r[0] for r in kg.db.execute(
+                "SELECT id FROM entities WHERE canonical_id=?",
+                (e["id"],))]
+            raw_proposals = miner.propose(entity, obs)
         except ModelUnavailable as exc:
             if exc.output_failure:
                 attempts = int(attrs.get("miner_output_attempts", 0)) + 1
@@ -273,9 +300,20 @@ def mine(kg, miner, judge=None):
             slug = re.sub(r"[^a-z0-9]+", "-", p["title"].lower()).strip("-")[:60]
             wid = f"work:mined-{slug}" + (f"-g{gen}" if gen > 1 else "")
             pre, status = [], "proposed"
-            if p.get("blocked_reason"):
+            blocked_reason = str(p.get("blocked_reason") or "")
+            if blocked_reason and not any(
+                    w in blocked_reason.lower() for w in
+                    ("contradict", "disagree", "disputed")):
+                # A genuine external condition (migration, readers
+                # reaching zero) can be satisfied by a later
+                # observation. A contradiction cannot: translating it
+                # into migration keywords created permanently blocked
+                # work in the external trial. Material contradictions
+                # are represented by contradicts edges and blocked by
+                # the sweep; non-material disputes must not freeze
+                # the shared remedy.
                 pre = [{"kind": "observation_condition",
-                        "condition": str(p["blocked_reason"]),
+                        "condition": blocked_reason,
                         "entity_id": e["id"],
                         "satisfied_by_keywords": ["migrated", "zero readers",
                                                   "no longer reads",

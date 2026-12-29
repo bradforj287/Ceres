@@ -4,7 +4,7 @@
 One command:  python3 poc/tests/test_suite.py
 Uses hash embedder + stub judge/miner (deterministic, no local model, no
 model downloads). The local model end-to-end integration test is
-poc/scripts/run-all.py on a local machine. demo.py remains alongside.
+poc/scripts/run-all.py on the local machine. demo.py remains alongside.
 """
 import json
 import os
@@ -678,7 +678,7 @@ class TestSimFindings20261225(KGTest):
         self.assertEqual(self.work("work:remove-JK-2001")["status"],
                          "blocked")
 
-    def test_local_triage_empty_answer_defaults_to_mine(self):
+    def test_local_model_triage_empty_answer_defaults_to_mine(self):
         triage = miner.LocalModelTriage(lambda prompt, max_tokens=0: None)
         verdict = triage({"id": "knob:X", "name": "x"},
                          [{"text": "something"}])
@@ -1142,7 +1142,7 @@ class TestFuzzyLinking20261229(KGTest):
 
 
 class TestLocalModelG4Findings20261229(KGTest):
-    """Local model longitudinal attempt 1 (29/33, 194 calls) findings:
+    """local model longitudinal attempt 1 (29/33, 194 calls) findings:
     sibling claims judged against each other (day-60 bundle's own
     children "contradicted", blocking fresh work days 75/80);
     normative keep claim duplicate-merged into a factual claim
@@ -1204,7 +1204,7 @@ class TestLocalModelG4Findings20261229(KGTest):
         self.assertNotEqual(status, "duplicate")
 
     def test_reader_claim_naming_field_links_and_blocks(self):
-        # Local model full sim 2026-12-29: reader claim linked only to
+        # local model full sim 2026-12-29: reader claim linked only to
         # the service; field-removal work derived ready while
         # billing still read the field.
         self.seed()
@@ -1338,8 +1338,11 @@ class TestModelOutageG6(KGTest):
             "field x is deprecated. Reporting still reads it."))
 
     def test_triage_outage_defers_and_retries(self):
+        # Signal-free entity: model triage is actually consulted.
+        # (Signal-bearing entities use the deterministic lane and a
+        # model outage must not block them; see external-trial tests.)
         self.kg.add_entity("field:x", "field", "x", "x field")
-        self.kg.observe("obs:1", "field x is deprecated and removable",
+        self.kg.observe("obs:1", "field x behaves oddly on Tuesdays",
                         author="a", about=("field:x",))
         def down(e, obs):
             raise kgmod.ModelUnavailable("down", retryable=True)
@@ -1401,6 +1404,351 @@ class TestModelOutageG6(KGTest):
             entity_id="field:x", judge=DownJudge())
         self.assertEqual(res["action"], "deferred_model_unavailable")
         self.assertIsNone(self.work("work:remove-x-2"))
+
+
+
+class TestExternalTrial20261229(KGTest):
+    """Regressions from the first non-planted codebase trial
+    (java-raytracer, local model explorers/judge/miner)."""
+
+    def test_distinct_classes_templated_descriptions_never_merge(self):
+        for cls in ("DataPointBuffer", "Plane3d", "PointLight"):
+            self.kg.add_entity(f"class:{cls}", "class", cls,
+                               f"Java class {cls}.")
+            self.kg.observe(f"obs:{cls}", f"{cls} has no callers",
+                            author="a", about=(f"class:{cls}",))
+        kgmod.Sweep(self.kg, kgmod.StubJudge(), floor=0.0).run()
+        merged = self.kg.db.execute(
+            "SELECT COUNT(*) FROM entities WHERE canonical_id IS NOT NULL"
+        ).fetchone()[0]
+        self.assertEqual(merged, 0)
+
+    def test_rename_canonical_is_current_identity(self):
+        self.kg.add_entity("class:Vector3d", "class", "Vector3d",
+                           "Immutable 3D vector class.")
+        self.kg.add_entity("class:Vector3D", "class", "Vector3D",
+                           "Core 3D vector type (pre-rename name).")
+        self.kg.observe("obs:new", "Vector3d is the core vector type",
+                        author="a", about=("class:Vector3d",),
+                        created_at="2026-12-29T12:00:00+00:00")
+        self.kg.observe("obs:old", "Vector3D is the core vector type",
+                        author="b", about=("class:Vector3D",),
+                        created_at="2017-01-06T12:00:00+00:00")
+        class DupJudge(kgmod.StubJudge):
+            def classify(self, a, b, kind="observation"):
+                if kind == "entity":
+                    self.calls += 1
+                    return {"verdict": "duplicate", "confidence": 0.95,
+                            "reason": "rename", "raw": "{}",
+                            "latency_s": 0.0, "parse_failure": False}
+                return super().classify(a, b, kind=kind)
+
+        kgmod.Sweep(self.kg, DupJudge(), floor=0.0,
+                    entity_floor=0.0).run()
+        self.assertEqual(self.kg.canonical_entity_id("class:Vector3D"),
+                         "class:Vector3d")
+        self.assertEqual(self.kg.canonical_entity_id("class:Vector3d"),
+                         "class:Vector3d")
+
+    def test_alias_lifecycle_state_resolves_canonical(self):
+        self.kg.add_entity("class:Foo", "class", "Foo", "thing")
+        self.kg.add_entity("class:FooImpl", "class", "FooImpl",
+                           "thing implementation")
+        self.kg.db.execute(
+            "UPDATE entities SET canonical_id='class:Foo' "
+            "WHERE id='class:FooImpl'")
+        self.kg.db.commit()
+        self.kg.mark_entity_removed("class:FooImpl")
+        self.assertEqual(self.kg.entity_state("class:FooImpl")["state"],
+                         "removed")
+        self.assertEqual(self.kg.entity_state("class:Foo")["state"],
+                         "removed")
+
+    def test_observation_id_reuse_idempotent_or_rejected(self):
+        self.kg.add_entity("class:Foo", "class", "Foo", "thing")
+        self.kg.observe("obs:1", "Foo is dead code", author="a",
+                        about=("class:Foo",))
+        replay = self.kg.observe("obs:1", "Foo is dead code", author="a",
+                                 about=("class:Foo",))
+        self.assertTrue(replay["idempotent_replay"])
+        with self.assertRaises(ValueError):
+            self.kg.observe("obs:1", "Foo is live code", author="a",
+                            about=("class:Foo",))
+        row = self.kg.db.execute(
+            "SELECT text,status FROM observations WHERE id='obs:1'"
+        ).fetchone()
+        self.assertEqual((row[0], row[1]), ("Foo is dead code", "active"))
+
+    def test_reintroduced_class_work_not_absorbed_by_old_epoch(self):
+        self.kg.add_entity("class:RayCastArguments", "class",
+                           "RayCastArguments", "unused holder")
+        self.kg.observe("obs:dead", "RayCastArguments has no callers",
+                        author="a", about=("class:RayCastArguments",))
+        first = self.kg.propose_work_deduped(
+            "work:remove-raycast", "cleanup",
+            "Remove dead RayCastArguments class",
+            entity_id="class:RayCastArguments")
+        self.assertEqual(first["action"], "created")
+        self.kg.set_work_status("work:remove-raycast", "blocked")
+        # Removal completes via a separate removal item, then the
+        # class is reintroduced as generation 2.
+        self.kg.propose_work("work:remove-raycast-done", "entity-removal",
+                             "Remove RayCastArguments",
+                             entity_id="class:RayCastArguments",
+                             status="ready")
+        self.kg.observe("obs:removed", "RayCastArguments was removed",
+                        author="a", about=("class:RayCastArguments",))
+        self.kg.set_work_status("work:remove-raycast-done", "done",
+                                resolution_obs_id="obs:removed")
+        self.kg.mark_entity_reintroduced("class:RayCastArguments")
+        second = self.kg.propose_work_deduped(
+            "work:remove-raycast-g2", "cleanup",
+            "Remove reintroduced RayCastArguments class",
+            entity_id="class:RayCastArguments")
+        self.assertEqual(second["action"], "created", second)
+        self.assertEqual(self.work("work:remove-raycast-g2")["generation"], 2)
+
+    def test_miner_dirty_hash_ignores_work_status_flips(self):
+        self.kg.add_entity("class:Foo", "class", "Foo", "thing")
+        self.kg.observe("obs:1", "Foo is dead code and unused",
+                        author="a", about=("class:Foo",))
+        miner.triage(self.kg, miner.heuristic_triage)
+        calls = []
+
+        class CountingMiner(miner.StubMiner):
+            def propose(self, entity, observations):
+                calls.append(entity["id"])
+                return super().propose(entity, observations)
+
+        miner.mine(self.kg, CountingMiner())
+        # Sweep flips proposed -> ready; that must not re-mine.
+        self.kg.db.execute(
+            "UPDATE work_items SET status='ready' WHERE status='proposed'")
+        self.kg.db.commit()
+        miner.mine(self.kg, CountingMiner())
+        self.assertEqual(calls, ["class:Foo"])
+
+    def test_signal_first_triage_skips_model(self):
+        self.kg.add_entity("class:Foo", "class", "Foo", "thing")
+        self.kg.observe("obs:1", "Foo.clamp always returns 1, incorrect",
+                        author="a", about=("class:Foo",))
+
+        def down(e, obs):
+            raise kgmod.ModelUnavailable("down", retryable=True)
+
+        r = miner.triage(self.kg, down)
+        self.assertTrue(r[0]["worth_mining"])
+        self.assertEqual(r[0]["classifier"], "signal-first")
+
+    def test_splitter_pronoun_fragment_rejected(self):
+        parent = ("RayCastArguments was reintroduced and exists again "
+                  "with no callers; it is dead code again and should "
+                  "be removed.")
+        claims = ["RayCastArguments was reintroduced",
+                  "it is dead code again", "it should be removed"]
+        self.assertIsNone(kgmod.validate_claims(parent, claims))
+
+    def test_judge_cache_key_includes_prompt_version(self):
+        h1 = kgmod._pair_hash("observation", "a", "b", "x", "y", "judge")
+        old = kgmod.PROMPT_VERSION
+        try:
+            kgmod.PROMPT_VERSION = old + "-next"
+            h2 = kgmod._pair_hash("observation", "a", "b", "x", "y", "judge")
+        finally:
+            kgmod.PROMPT_VERSION = old
+        self.assertNotEqual(h1, h2)
+
+    def test_nonmaterial_contradiction_does_not_block_shared_remedy(self):
+        self.kg.add_entity("method:RayTracer.fresnel", "method",
+                           "RayTracer.fresnel", "Fresnel coefficients")
+        self.kg.observe(
+            "obs:clamp-a",
+            "RayTracer.fresnel calls clamp(-1, 1, I.dot(N)) with "
+            "reversed arguments, so cosi is always -1",
+            author="a", about=("method:RayTracer.fresnel",))
+        self.kg.observe(
+            "obs:clamp-b",
+            "RayTracer.fresnel calls clamp(-1, 1, I.dot(N)) with "
+            "reversed arguments, so cosi is always 1",
+            author="b", about=("method:RayTracer.fresnel",))
+        self.kg.propose_work(
+            "work:fix-clamp", "cleanup", "Fix clamp argument order",
+            entity_id="method:RayTracer.fresnel", status="ready",
+            justified_by=("obs:clamp-a", "obs:clamp-b"))
+
+        class MaterialityJudge(kgmod.StubJudge):
+            def classify(self, a, b, kind="observation"):
+                if kind == "observation" and "clamp" in a and "clamp" in b:
+                    self.calls += 1
+                    return {"verdict": "contradicts", "confidence": 0.8,
+                            "blocks_work": False,
+                            "reason": "same defect, derived value disputed",
+                            "raw": "{}", "latency_s": 0.0,
+                            "parse_failure": False}
+                return super().classify(a, b, kind=kind)
+
+        kgmod.Sweep(self.kg, MaterialityJudge(), floor=0.0).run()
+        edges = self.kg.list_edges(type_="contradicts")
+        self.assertEqual(len(edges), 1)
+        self.assertFalse(json.loads(edges[0]["evidence"])["blocks_work"])
+        self.assertEqual(self.work("work:fix-clamp")["status"], "ready")
+
+    def test_material_contradiction_still_blocks_work(self):
+        self.kg.add_entity("class:PointLight", "class", "PointLight",
+                           "unused point light")
+        self.kg.observe("obs:remove", "PointLight should be removed",
+                        author="a", about=("class:PointLight",))
+        self.kg.observe("obs:keep", "PointLight should be kept",
+                        author="b", about=("class:PointLight",))
+        self.kg.propose_work(
+            "work:remove-pointlight", "entity-removal",
+            "Remove PointLight", entity_id="class:PointLight",
+            status="ready", justified_by=("obs:remove",))
+
+        class MaterialJudge(kgmod.StubJudge):
+            def classify(self, a, b, kind="observation"):
+                if kind == "observation" and "PointLight" in a:
+                    self.calls += 1
+                    return {"verdict": "contradicts", "confidence": 0.99,
+                            "blocks_work": True,
+                            "reason": "opposite recommendations",
+                            "raw": "{}", "latency_s": 0.0,
+                            "parse_failure": False}
+                return super().classify(a, b, kind=kind)
+
+        kgmod.Sweep(self.kg, MaterialJudge(), floor=0.0).run()
+        self.assertEqual(
+            self.work("work:remove-pointlight")["status"], "blocked")
+
+    def test_miner_contradiction_reason_not_keyword_condition(self):
+        self.kg.add_entity("method:RayTracer.fresnel", "method",
+                           "RayTracer.fresnel", "Fresnel coefficients")
+        self.kg.observe(
+            "obs:clamp",
+            "RayTracer.fresnel clamp arguments are incorrect",
+            author="a", about=("method:RayTracer.fresnel",))
+        miner.triage(self.kg, miner.heuristic_triage)
+
+        class DisputeMiner(miner.StubMiner):
+            def propose(self, entity, observations):
+                return [{"type": "cleanup",
+                         "title": "Fix RayTracer.fresnel clamp order",
+                         "description": "Same remedy; cosi detail disputed.",
+                         "blocked_reason": "observations contradict "
+                                           "each other on cosi"}]
+
+        miner.mine(self.kg, DisputeMiner())
+        row = self.kg.db.execute(
+            "SELECT status,preconditions FROM work_items").fetchone()
+        self.assertEqual(row["status"], "proposed")
+        self.assertEqual(json.loads(row["preconditions"]), [])
+
+    def test_explicit_current_rename_beats_observation_volume(self):
+        self.kg.add_entity(
+            "method:Vector3d.getCoordiateByName", "method",
+            "Vector3d.getCoordiateByName", "Coordinate lookup")
+        self.kg.add_entity(
+            "method:Vector3d.getCoordinateByName", "method",
+            "Vector3d.getCoordinateByName",
+            "Coordinate lookup by name after rename")
+        for i in range(3):
+            self.kg.observe(
+                f"obs:old-{i}",
+                "Vector3d.getCoordiateByName is called in hot paths",
+                author="a",
+                about=("method:Vector3d.getCoordiateByName",),
+                created_at="2026-12-29T12:00:00+00:00")
+        self.kg.observe(
+            "obs:new",
+            "Vector3d.getCoordinateByName is the renamed lookup",
+            author="b", about=("method:Vector3d.getCoordinateByName",),
+            created_at="2026-12-29T12:00:00+00:00")
+
+        class DupJudge(kgmod.StubJudge):
+            def classify(self, a, b, kind="observation"):
+                if kind == "entity":
+                    self.calls += 1
+                    return {"verdict": "duplicate", "confidence": 0.95,
+                            "reason": "rename", "raw": "{}",
+                            "latency_s": 0.0, "parse_failure": False}
+                return super().classify(a, b, kind=kind)
+
+        kgmod.Sweep(self.kg, DupJudge(), floor=0.0,
+                    entity_floor=0.0).run()
+        self.assertEqual(
+            self.kg.canonical_entity_id(
+                "method:Vector3d.getCoordiateByName"),
+            "method:Vector3d.getCoordinateByName")
+
+    def test_qualified_unqualified_entity_alias_merges(self):
+        self.kg.add_entity("field:legacy_status_code", "field",
+                           "legacy_status_code", "deprecated status")
+        self.kg.add_entity("field:orders.legacy_status_code", "field",
+                           "orders.legacy_status_code",
+                           "deprecated orders status")
+        self.kg.observe("obs:a", "legacy_status_code is deprecated",
+                        author="a", about=("field:legacy_status_code",))
+        self.kg.observe("obs:b", "orders.legacy_status_code is deprecated",
+                        author="b",
+                        about=("field:orders.legacy_status_code",))
+
+        class DupJudge(kgmod.StubJudge):
+            def classify(self, a, b, kind="observation"):
+                if kind == "entity":
+                    self.calls += 1
+                    return {"verdict": "duplicate", "confidence": 0.9,
+                            "reason": "qualified alias", "raw": "{}",
+                            "latency_s": 0.0, "parse_failure": False}
+                return super().classify(a, b, kind=kind)
+
+        kgmod.Sweep(self.kg, DupJudge(), floor=0.0,
+                    entity_floor=0.0).run()
+        self.assertEqual(
+            self.kg.canonical_entity_id("field:legacy_status_code"),
+            self.kg.canonical_entity_id(
+                "field:orders.legacy_status_code"))
+
+    def test_differently_qualified_entities_do_not_merge(self):
+        a = {"name": "orders.status", "description": "order status"}
+        b = {"name": "users.status", "description": "user status"}
+        self.assertFalse(kgmod._entity_alias_plausible(a, b))
+
+    def test_removal_contradiction_does_not_block_migration(self):
+        self.kg.add_entity("field:orders.legacy_status_code", "field",
+                           "orders.legacy_status_code", "deprecated")
+        self.kg.observe("obs:remove",
+                        "orders.legacy_status_code should be removed",
+                        author="a",
+                        about=("field:orders.legacy_status_code",))
+        self.kg.observe("obs:keep",
+                        "orders.legacy_status_code must be kept",
+                        author="b",
+                        about=("field:orders.legacy_status_code",))
+        self.kg.propose_work(
+            "work:remove-field", "field-removal", "Remove field",
+            entity_id="field:orders.legacy_status_code", status="ready",
+            justified_by=("obs:remove", "obs:keep"))
+        self.kg.propose_work(
+            "work:migrate-reader", "migration", "Migrate reader",
+            entity_id="field:orders.legacy_status_code", status="ready",
+            justified_by=("obs:remove", "obs:keep"))
+
+        class MaterialJudge(kgmod.StubJudge):
+            def classify(self, a, b, kind="observation"):
+                if kind == "observation":
+                    self.calls += 1
+                    return {"verdict": "contradicts", "confidence": 0.99,
+                            "blocks_work": True,
+                            "reason": "opposite recommendations",
+                            "raw": "{}", "latency_s": 0.0,
+                            "parse_failure": False}
+                return super().classify(a, b, kind=kind)
+
+        kgmod.Sweep(self.kg, MaterialJudge(), floor=0.0).run()
+        self.assertEqual(self.work("work:remove-field")["status"],
+                         "blocked")
+        self.assertEqual(self.work("work:migrate-reader")["status"],
+                         "ready")
 
 
 if __name__ == "__main__":

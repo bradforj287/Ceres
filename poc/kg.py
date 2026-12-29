@@ -40,7 +40,7 @@ from datetime import datetime, timedelta, timezone
 
 DEFAULT_MODEL = "BAAI/bge-m3"  # chosen 2026-12-24: 8192-token window covers 500-word cap
 
-# Design decision (2026-12-24): 500-word cap on ALL free-form text that
+# Design decision (Dec 24, 2026): 500-word cap on ALL free-form text that
 # gets embedded — observation text, entity name+description, work-item
 # title+description. ~500 words ≈ 670 tokens, so the embedding model must
 # natively cover that window (no silent truncation, ever: reject at write).
@@ -132,11 +132,14 @@ def blob_to_vec(b: bytes):
 # {duplicate, related, unrelated} for entities; plus confidence, raw, latency.
 # --------------------------------------------------------------------------
 
+PROMPT_VERSION = "2026-12-29-external-trial-v3"
+
 JUDGE_PROMPT = """You are the dedup judge for a knowledge graph. Two {kind} records follow.
 Classify their relationship. Definitions:
 - duplicate: they assert the same fact / call for the same change, same target, same conditions, just worded differently.
 - contradicts: they are about the same target but assert incompatible facts or opposite recommendations (e.g. remove X vs keep X).
 - related: same topic/target area but different facts; neither duplicates nor contradicts.
+For contradicts, also set blocks_work: true only if resolving the disagreement could change what maintenance action should be taken (opposite recommendations, or one record negates the other's reason to act). Set blocks_work false when both records identify the same defect/remedy and disagree only on a derived detail, magnitude, or consequence; record the dispute without freezing the shared remedy.
 Records may carry [observed DATE] prefixes. A later state change (migrated, removed, reintroduced, zero readers) superseding an earlier state description is "related", NOT "contradicts": the world changed. Opposite recommendations (remove X vs keep X / do not remove X) are ALWAYS "contradicts", whatever the dates.
 - unrelated: different topics.
 
@@ -144,10 +147,10 @@ Record A: {a}
 Record B: {b}
 
 Reply with ONLY a JSON object, no other text:
-{{"verdict": "duplicate|contradicts|related|unrelated", "confidence": 0.0-1.0, "reason": "one short sentence"}}"""
+{{"verdict": "duplicate|contradicts|related|unrelated", "confidence": 0.0-1.0, "blocks_work": true, "reason": "one short sentence"}}"""
 
 ENTITY_PROMPT = """You are the entity-resolution judge for a knowledge graph. Two entity records follow.
-Classify: "duplicate" if they denote the very same real-world thing (same field/service/flag, possibly named differently), "related" if distinct but connected things, "unrelated" otherwise.
+Classify: "duplicate" only if they denote the very same real-world thing (same field/service/flag/class/method, possibly renamed). Similar purpose, similar name, or similar description is NOT identity: distinct classes/methods with different exact identifiers are "related" unless the records explicitly support a rename/alias. "unrelated" otherwise.
 
 Entity A: {a}
 Entity B: {b}
@@ -168,10 +171,11 @@ Reply with ONLY a JSON object, no other text:
 SPLIT_PROMPT = """You are the claim splitter for a knowledge graph. Observations must be atomic: one fact or one recommendation about one target. Explorer agents often bundle several claims into one observation, which defeats duplicate detection and contradiction flagging (a bundle is judged "related" to everything).
 
 Split the observation below into its atomic claims:
-- One claim = one fact or one recommendation. "X is deprecated" and "Y still reads X" are two claims. "Remove X once Y migrates" is ONE claim (the condition qualifies the recommendation; do not split it off).
-- Keep exact identifiers verbatim in every claim that needs them; never invent identifiers, facts, or recommendations that are not in the original.
-- Do not split evidence or context away from the claim it supports.
-- If the observation is already atomic, return it unchanged as a single claim.
+- One claim = one independently actionable or independently contradictable fact/recommendation about one target. "X is deprecated" and "Y still reads X" are two claims. "Remove X once Y migrates" is ONE claim (the condition qualifies the recommendation; do not split it off).
+- A single defect with its mechanism, evidence, and consequence is ONE claim, even if it has several clauses. Do not split subject, evidence, mechanism, or consequence into fragments.
+- Split only when claims could separately be duplicate, contradicted, resolved, or acted on (different targets, different recommendations, or a factual claim plus a normative keep/remove claim).
+- Keep exact identifiers verbatim in every claim; every returned claim must name its target identifier. Never invent identifiers, facts, or recommendations.
+- Return at most 4 claims. If the observation is already atomic, return it unchanged as a single claim.
 
 Observation: {text}
 
@@ -181,7 +185,7 @@ Reply with ONLY a JSON object, no other text:
 WORK_PROMPT = """You are the work-item dedup judge for a knowledge graph. Record A is a proposed work item; Record B is an existing open work item.
 Classify:
 - duplicate: they call for the same change to the same target; doing one makes the other moot.
-- depends_on: distinct work, but A cannot start until B is done (B unblocks A).
+- depends_on: distinct work, but A cannot start until B is done (B is a true prerequisite that unblocks A). Mutually exclusive alternatives (remove X vs genericize/reuse X; implement X vs delete X) are NOT depends_on; classify them related.
 - related: same target area but distinct, independently doable work.
 - unrelated: different work.
 
@@ -214,7 +218,11 @@ def parse_verdict(raw: str, allowed: set[str]) -> dict | None:
         conf = float(d.get("confidence", 0.5))
     except Exception:
         conf = 0.5
+    blocks = d.get("blocks_work", True)
+    if isinstance(blocks, str):
+        blocks = blocks.strip().lower() not in ("false", "no", "0")
     return {"verdict": v, "confidence": max(0.0, min(1.0, conf)),
+            "blocks_work": bool(blocks),
             "reason": str(d.get("reason", ""))[:300]}
 
 
@@ -264,7 +272,11 @@ def _normalized_claim_text(text: str) -> str:
     assert the same words; no judge is needed to call them duplicates
     (entity partitioning has already run before pair judging)."""
     text = re.sub(r"^\[observed [^\]]+\]\s*", "", text or "")
-    return " ".join(re.findall(r"[a-z0-9_]+", text.lower()))
+    # Preserve signed/decimal numeric tokens: dropping punctuation
+    # made "cosi is always -1" an exact duplicate of "cosi is always
+    # 1" and bypassed the judge entirely (external trial).
+    return " ".join(re.findall(
+        r"-?\d+(?:\.\d+)?|[a-z][a-z0-9_]*", text.lower()))
 
 
 def obviously_atomic(text: str) -> bool:
@@ -301,13 +313,29 @@ def validate_claims(parent_text: str, claims: list[str]) -> list[str] | None:
         return None
     parent_idents = {m.group(0).lower()
                      for m in _IDENT_RE.finditer(parent_text.lower())}
+    # CamelCase class/method names are identifiers too.
+    parent_idents |= {m.group(0).lower() for m in re.finditer(
+        r"\b[A-Z][A-Za-z0-9]*(?:\.[A-Za-z][A-Za-z0-9]*)?\b", parent_text)}
+    if len(claims) > 4:
+        return None
     out, seen = [], set()
     for c in claims:
         if len(c.split()) < 2 or len(c.split()) > MAX_FREE_FORM_WORDS:
             return None
         idents = {m.group(0).lower()
                   for m in _IDENT_RE.finditer(c.lower())}
-        if not idents <= parent_idents:
+        idents |= {m.group(0).lower() for m in re.finditer(
+            r"\b[A-Z][A-Za-z0-9]*(?:\.[A-Za-z][A-Za-z0-9]*)?\b", c)}
+        code_idents = {m.group(0).lower()
+                       for m in _IDENT_RE.finditer(c.lower())}
+        if not code_idents <= parent_idents:
+            return None
+        # Context guard (external trial 2026-12-29): fragments such
+        # as "it is dead code again" lose their target and then
+        # duplicate/contradict the wrong claims. If the parent names
+        # identifiers, every child must carry at least one.
+        if parent_idents and not idents and re.match(
+                r"^(it|this|that|they|these|those)\b", c.lower()):
             return None
         if c.lower() not in seen:
             seen.add(c.lower())
@@ -425,7 +453,7 @@ class LocalModelJudge:
 
 class StubJudge:
     """Deterministic lexical stub with the real interface. Fallback only —
-    used if local model is unavailable; results with it prove plumbing, not
+    used if the local model is unavailable; results with it prove plumbing, not
     judge quality."""
 
     name = "stub (lexical, fallback)"
@@ -467,6 +495,7 @@ class StubJudge:
         else:
             verdict = "unrelated"
         return {"verdict": verdict, "confidence": round(min(0.95, jac + 0.2), 2),
+                "blocks_work": verdict == "contradicts",
                 "reason": f"jaccard={jac:.2f}", "raw": "", "latency_s": time.time() - t0,
                 "parse_failure": False}
 
@@ -513,7 +542,8 @@ CREATE TABLE IF NOT EXISTS work_items(
   status TEXT, claimer TEXT,
   preconditions TEXT, entity_id TEXT, created_by TEXT,
   resolution_obs_id TEXT, created_at TEXT, updated_at TEXT,
-  embedding BLOB, embedding_model TEXT, canonical_id TEXT);
+  embedding BLOB, embedding_model TEXT, canonical_id TEXT,
+  generation INTEGER DEFAULT 1);
 CREATE TABLE IF NOT EXISTS edges(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   src_kind TEXT, src_id TEXT, dst_kind TEXT, dst_id TEXT, type TEXT,
@@ -575,8 +605,15 @@ class KG:
         string). Longitudinal simulations inject it so work/edge/entity
         timestamps live in simulated time, not wall-clock time
         (2026-12-28 90-day sim audit). Default: wall clock."""
-        self.db = sqlite3.connect(db_path)
+        self.db = sqlite3.connect(db_path, timeout=30.0)
         self.db.row_factory = sqlite3.Row
+        # Multi-writer agents share one SQLite graph in the external
+        # trial. WAL + busy timeout make concurrent observation
+        # writes wait instead of failing with "database is locked";
+        # atomic UPDATEs still decide claims.
+        self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.execute("PRAGMA busy_timeout=30000")
+        self.db.execute("PRAGMA foreign_keys=ON")
         self.db.executescript(SCHEMA)
         self._migrate()
         self.embedder = embedder
@@ -626,10 +663,15 @@ class KG:
                 ("work_items", "embedding"), ("work_items", "embedding_model"),
                 ("work_items", "canonical_id"),
                 ("work_items", "claimed_at"),
-                ("work_items", "claim_expires_at")]
+                ("work_items", "claim_expires_at"),
+                # External trial: work identity is per entity
+                # generation; a reintroduced entity must not merge
+                # into blocked work from its previous epoch.
+                ("work_items", "generation")]
         for t, c in adds:
             if c not in cols[t]:
                 typ = ("BLOB" if c == "embedding"
+                       else "INTEGER DEFAULT 1" if c == "generation"
                        else "INTEGER DEFAULT 0" if c == "split_attempts"
                        else "TEXT")
                 self.db.execute(f"ALTER TABLE {t} ADD COLUMN {c} {typ}")
@@ -792,8 +834,10 @@ class KG:
                 (kind, name, description, json.dumps(merged), emb,
                  self.embedder.name, source, self.now(), id))
         else:
+            # Atomic under concurrent writers: two agents creating the
+            # same entity must not race check-then-insert.
             self.db.execute(
-                "INSERT INTO entities(id,kind,name,description,canonical_id,attrs,"
+                "INSERT OR IGNORE INTO entities(id,kind,name,description,canonical_id,attrs,"
                 "embedding,embedding_model,source,created_at,updated_at) "
                 "VALUES(?,?,?,?,NULL,?,?,?,?,?,?)",
                 (id, kind, name, description, json.dumps(attrs or {}), emb,
@@ -827,6 +871,9 @@ class KG:
         return attrs
 
     def entity_state(self, entity_id) -> dict:
+        # Lifecycle lives on the canonical entity; asking about an
+        # alias must not report a removed entity as present.
+        entity_id = self.canonical_entity_id(entity_id)
         attrs = self.entity_attrs(entity_id)
         return {"state": attrs.get("lifecycle_state", "present"),
                 "generation": int(attrs.get("generation", 1)),
@@ -839,6 +886,7 @@ class KG:
         validity (historical, not deleted); the resolution observation
         itself stays active as the record of removal."""
         at = at or self.now()
+        entity_id = self.canonical_entity_id(entity_id)
         st = self.entity_state(entity_id)
         closed = []
         for o in self.db.execute(
@@ -861,6 +909,7 @@ class KG:
     def mark_entity_reintroduced(self, entity_id, at=None,
                                  evidence_obs_id=None) -> dict:
         at = at or self.now()
+        entity_id = self.canonical_entity_id(entity_id)
         st = self.entity_state(entity_id)
         gen = st["generation"] + 1 if st["state"] == "removed" \
             else st["generation"]
@@ -877,6 +926,19 @@ class KG:
         duplicate hint if the nearest neighbor is very similar; the write
         is accepted regardless."""
         check_word_cap(text, f"observation {id}")
+        existing = self.db.execute(
+            "SELECT text,author,status FROM observations WHERE id=?",
+            (id,)).fetchone()
+        if existing:
+            # Observation IDs are immutable claim identities. Exact
+            # replay is idempotent; reuse with different text/author
+            # is a writer bug and must not silently reset canonical/
+            # status state while old edges remain (external trial).
+            if existing["text"] == text and existing["author"] == author:
+                return {"id": id, "hint": None, "idempotent_replay": True}
+            raise ValueError(
+                f"observation id {id} already exists with different "
+                "text/author; observations are immutable, use a new id")
         emb_vec = self.embedder.encode([text])[0]
         hint = None
         rows = self.db.execute(
@@ -891,7 +953,7 @@ class KG:
                 hint = {"possible_duplicate_of": rows[i]["id"],
                         "similarity": round(float(sims[i]), 3)}
         self.db.execute(
-            "INSERT OR REPLACE INTO observations(id,text,author,author_kind,"
+            "INSERT INTO observations(id,text,author,author_kind,"
             "provenance,embedding,embedding_model,canonical_id,status,created_at,"
             "valid_from) VALUES(?,?,?,?,?,?,?,NULL,'active',?,?)",
             (id, text, author, author_kind, json.dumps(provenance or {}),
@@ -911,15 +973,18 @@ class KG:
         existing = self.db.execute("SELECT id FROM work_items WHERE id=?", (id,)).fetchone()
         if existing:
             return id
+        generation = (self.entity_state(entity_id)["generation"]
+                      if entity_id else 1)
         self.db.execute(
             "INSERT INTO work_items(id,type,title,description,status,claimer,"
             "preconditions,entity_id,created_by,resolution_obs_id,created_at,"
-            "updated_at,embedding,embedding_model) "
-            "VALUES(?,?,?,?,?,NULL,?,?,?,?,?,?,?,?)",
+            "updated_at,embedding,embedding_model,generation) "
+            "VALUES(?,?,?,?,?,NULL,?,?,?,?,?,?,?,?,?)",
             (id, type_, title, description, status,
              json.dumps(preconditions or []),
              entity_id, created_by, None, self.now(), self.now(),
-             self._embed(f"{title}. {description}".strip()), self.embedder.name))
+             self._embed(f"{title}. {description}".strip()), self.embedder.name,
+             generation))
         self.db.commit()
         if entity_id:
             self.add_edge("work_item", id, "entity", entity_id, "about", created_by)
@@ -1033,6 +1098,12 @@ class KG:
                 t = "flag-removal"
             elif entity_kind == "field":
                 t = "field-removal"
+            elif entity_kind in ("class", "method", "module",
+                                 "dependency", "function"):
+                # External trial: miner called class removal
+                # "cleanup", so tombstone/generation logic keyed on
+                # *removal never fired for real code entities.
+                t = "entity-removal"
         return t
 
     def _entity_kind(self, entity_id):
@@ -1042,14 +1113,19 @@ class KG:
                             (entity_id,)).fetchone()
         return r["kind"] if r else None
 
-    def work_identity_key(self, type_, entity_id, title=""):
-        """(normalized type, canonical entity) or None if no entity link
-        (soft identity too soft for an exact check)."""
+    def work_identity_key(self, type_, entity_id, title="",
+                          generation=None):
+        """(normalized type, canonical entity, generation) or None if
+        no entity link (soft identity too soft for an exact check).
+        Generation is part of identity: work from a removed epoch
+        must not absorb work for a reintroduced entity."""
         if not entity_id:
             return None
         canon = self.canonical_entity_id(entity_id)
+        if generation is None:
+            generation = self.entity_state(canon)["generation"]
         return (self.normalize_work_type(type_, self._entity_kind(canon), title),
-                canon)
+                canon, int(generation or 1))
 
     def find_exact_work_duplicate(self, type_, entity_id, title="",
                                   exclude_id=None):
@@ -1062,8 +1138,10 @@ class KG:
                 self.OPEN_WORK_STATUSES):
             if w["id"] == exclude_id:
                 continue
-            if self.work_identity_key(w["type"], w["entity_id"],
-                                      w["title"]) == key:
+            if self.work_identity_key(
+                    w["type"], w["entity_id"], w["title"],
+                    generation=w["generation"] if "generation" in w.keys()
+                    else 1) == key:
                 return dict(w)
         return None
 
@@ -1186,6 +1264,9 @@ class KG:
                 # partition dedup; the judge does not override them.
                 if (entity_id and w["entity_id"] and
                         self.canonical_entity_id(w["entity_id"]) != entity_id):
+                    continue
+                if entity_id and int(w["generation"] or 1) != \
+                        self.entity_state(entity_id)["generation"]:
                     continue
                 try:
                     v = judge.classify(
@@ -1473,7 +1554,7 @@ class KG:
             else:
                 # Historical/audit search returns observations as
                 # written: split parents, not their atomic children
-                # (children crowd the parent out of top-k; Local model
+                # (children crowd the parent out of top-k; local model
                 # 2026-12-29 day-30). Claim-level history stays in
                 # the DB / family views.
                 sql += " WHERE parent_id IS NULL"
@@ -1759,14 +1840,77 @@ def sync_flags(kg: KG, flags: list[dict], today: str) -> dict:
 # --------------------------------------------------------------------------
 
 def _pair_hash(kind, a_id, b_id, a_text, b_text, judge_name):
+    # Prompt/model version is part of verdict identity: a cached
+    # verdict from an older prompt must not silently govern after a
+    # prompt change (verdict versioning gap, external trial).
     h = hashlib.sha256()
-    h.update(f"{kind}|{judge_name}|{a_id}|{b_id}|{a_text}|{b_text}".encode())
+    h.update(f"{PROMPT_VERSION}|{kind}|{judge_name}|{a_id}|{b_id}|"
+             f"{a_text}|{b_text}".encode())
     return h.hexdigest()
 
 
+
+def _entity_alias_plausible(a, b) -> bool:
+    """Conservative identity guard for entity merges.
+
+    External trial: templated descriptions ("Java class X") made
+    distinct classes look identical to a lexical judge, and one false
+    entity merge cascaded into observation/work/lifecycle errors.
+    Semantic similarity is not identity. A merge needs lexical alias
+    evidence (case/punctuation variant, token reorder, small edit,
+    Impl/old/new qualifier) or an explicit rename/alias mention in
+    either description. False splits are recoverable; false merges
+    suppress distinct work.
+    """
+    def norm(x):
+        return re.sub(r"[^a-z0-9]", "", (x or "").lower())
+    def tokens(x):
+        return re.findall(r"[a-z0-9]+", re.sub(
+            r"(?<=[a-z0-9])(?=[A-Z])", " ", x or "").lower())
+    na, nb = norm(a["name"]), norm(b["name"])
+    if na and na == nb:
+        return True
+    # Qualified vs unqualified identifier: legacy_status_code vs
+    # orders.legacy_status_code is the same field named with and
+    # without its table qualifier. Require one side to be exactly
+    # the dot-suffix of the other; two differently qualified names
+    # (orders.status vs users.status) remain distinct.
+    qa = [norm(x) for x in (a["name"] or "").split(".") if norm(x)]
+    qb = [norm(x) for x in (b["name"] or "").split(".") if norm(x)]
+    if qa and qb and (qa == qb[-len(qa):] or qb == qa[-len(qb):]):
+        return True
+    ta, tb = tokens(a["name"]), tokens(b["name"])
+    if ta and sorted(ta) == sorted(tb):
+        return True
+    # Qualifier variants: KDTreeImpl/KDTree, FooOld/Foo, Foo2/Foo.
+    qualifiers = {"impl", "old", "new", "legacy", "v1", "v2", "2"}
+    if set(ta) ^ set(tb) and (set(ta) ^ set(tb)) <= qualifiers:
+        return True
+    # Small edit distance on long identifiers (getCoordiate ->
+    # getCoordinate), computed with a bounded Levenshtein.
+    if min(len(na), len(nb)) >= 6 and abs(len(na) - len(nb)) <= 2:
+        prev = list(range(len(nb) + 1))
+        for i, ca in enumerate(na, 1):
+            cur = [i]
+            for j, cb in enumerate(nb, 1):
+                cur.append(min(prev[j] + 1, cur[j - 1] + 1,
+                               prev[j - 1] + (ca != cb)))
+            prev = cur
+        if prev[-1] <= 2:
+            return True
+    text_a = f"{a['name']} {a['description']}".lower()
+    text_b = f"{b['name']} {b['description']}".lower()
+    alias_words = ("renamed", "formerly", "previously known", "alias",
+                   "pre-rename", "historical name", "after rename")
+    if any(w in text_a or w in text_b for w in alias_words) and (
+            b["name"].lower() in text_a or a["name"].lower() in text_b
+            or na in norm(text_b) or nb in norm(text_a)):
+        return True
+    return False
+
 class Sweep:
     # floor: shortlist similarity threshold, embedder-calibrated.
-    # 0.6 for semantic embedders, calibrated on the local-model+BGE-M3
+    # 0.6 for semantic embedders, calibrated on the local model+BGE-M3
     # 2026-12-29 longitudinal run: every duplicate verdict had
     # sim >= 0.726 and every contradicts >= 0.617, while pairs below
     # 0.6 were 11/18 unrelated and 7/18 related (related edges are
@@ -1856,7 +2000,7 @@ class Sweep:
             return self._pending_verdict(kind, a_id, b_id)
         ph = _pair_hash(kind, a_id, b_id, a_text, b_text, self.judge.name)
         cached = self.kg.db.execute(
-            "SELECT verdict,confidence,attempts,last_attempt FROM judge_cache "
+            "SELECT verdict,confidence,attempts,last_attempt,raw FROM judge_cache "
             "WHERE pair_hash=?", (ph,)).fetchone()
         if cached and cached["verdict"] == "parse_failure":
             # Bounded retry: a pair the judge persistently cannot
@@ -1877,7 +2021,14 @@ class Sweep:
                 return v
             cached = None
         if cached:
+            parsed = parse_verdict(cached["raw"] or "",
+                                   {cached["verdict"]}) or {}
             v = {"verdict": cached["verdict"], "confidence": cached["confidence"],
+                 # Legacy cached contradictions have no materiality
+                 # field; default to blocking (safe) until re-judged
+                 # under a prompt version that records it.
+                 "blocks_work": parsed.get("blocks_work", True),
+                 "reason": parsed.get("reason", ""),
                  "from_cache": True, "latency_s": 0.0, "parse_failure": False}
         else:
             try:
@@ -2294,7 +2445,7 @@ class Sweep:
         # unlinked ones: a claim linked to the reader service but
         # naming the field verbatim must also link to the field, or
         # derivation never sees the reader claim and field-removal
-        # work goes ready while still read (Local model full sim
+        # work goes ready while still read (local model full sim
         # 2026-12-29: legacy_user_id ready, billing still reading).
         # Only distinctive identifiers (underscore/hyphen) qualify
         # for this widening; generic names stay unlinked-lane only.
@@ -2423,7 +2574,7 @@ class Sweep:
         pairs, neighbors = self.shortlist_pairs(rows, self.floor)
         # Sibling claims split from one bundled observation are
         # coherent by construction (one author, one source): never
-        # judge them against each other. Local model 2026-12-29: the
+        # judge them against each other. local model 2026-12-29: the
         # day-60 bundle's "deprecated again" child was judged to
         # contradict its own "reintroduced" sibling, and the
         # resulting contradiction precondition blocked the fresh
@@ -2469,7 +2620,7 @@ class Sweep:
                 # A keep/do-not-remove recommendation is never a
                 # duplicate of a factual claim, however similar the
                 # wording: merging it away silently deletes the
-                # normative position (Local model 2026-12-29: day-12
+                # normative position (local model 2026-12-29: day-12
                 # "Do not remove..., billing audit still reads it"
                 # merged into the factual billing-reads claim).
                 verdict = "related"
@@ -2496,13 +2647,17 @@ class Sweep:
             elif verdict == "contradicts" and self._temporal_supersession(a, b):
                 pass  # world changed; earlier claim superseded, no block
             elif verdict == "contradicts":
+                blocks_work = bool(v.get("blocks_work", True))
                 if self.kg.add_edge("observation", a, "observation", b,
                                     "contradicts", f"sweep:{self.judge.name}", conf,
-                                    {"similarity": round(sim, 3), "run": self.run_id},
+                                    {"similarity": round(sim, 3), "run": self.run_id,
+                                     "blocks_work": blocks_work,
+                                     "reason": v.get("reason", "")},
                                     valid_from=self.today):
                     self.log("contradiction_flagged", {"a": a, "b": b,
                                                        "similarity": round(sim, 3),
-                                                       "confidence": conf})
+                                                       "confidence": conf,
+                                                       "blocks_work": blocks_work})
             elif verdict == "related":
                 self.kg.add_edge("observation", a, "observation", b, "related",
                                  f"sweep:{self.judge.name}", conf,
@@ -2559,7 +2714,7 @@ class Sweep:
         return True
 
     def _entity_pass(self):
-        rows = [(r["id"], f"{r['kind']}: {r['name']}. {r['description']}", r["embedding"])
+        rows = [(r["id"], f"{r['id']} ({r['kind']}): {r['name']}. {r['description']}", r["embedding"])
                 for r in self.kg.db.execute(
                     "SELECT id,kind,name,description,embedding FROM entities "
                     "WHERE canonical_id IS NULL ORDER BY id")]
@@ -2579,17 +2734,62 @@ class Sweep:
                 continue
             v = self.judge_pair("entity", a, b, text_of[a], text_of[b])
             if v["verdict"] in ("duplicate", "same_as"):  # same_as = legacy cache
-                # Canonical = the structured / earlier / lexically-first id,
-                # preferring ids that look canonical (contain ':' kind prefix
-                # from a known system) — here: prefer structured source, then
-                # earlier created_at.
+                ea = dict(self.kg.db.execute(
+                    "SELECT * FROM entities WHERE id=?", (a,)).fetchone())
+                eb = dict(self.kg.db.execute(
+                    "SELECT * FROM entities WHERE id=?", (b,)).fetchone())
+                if not _entity_alias_plausible(ea, eb):
+                    self.log("entity_merge_rejected_distinct_ids",
+                             {"a": a, "b": b,
+                              "similarity": round(sim, 3),
+                              "confidence": v["confidence"],
+                              "reason": "distinct exact identifiers "
+                                        "without rename/alias evidence"})
+                    continue
+                # Canonical = current identity, not oldest identity.
+                # External trial merged Vector3d into pre-rename
+                # Vector3D and getCoordinateByName into the misspelling,
+                # then the miner proposed the already-done rename as
+                # new work. Prefer structured source, then latest
+                # active evidence, then more active observations/work,
+                # then non-historical description.
                 def rank(eid):
                     r = self.kg.db.execute(
-                        "SELECT source,created_at FROM entities WHERE id=?",
+                        "SELECT source,description FROM entities WHERE id=?",
                         (eid,)).fetchone()
-                    return (0 if (r[0] or "").startswith("structured") else 1, r[1], eid)
+                    latest = self.kg.db.execute(
+                        "SELECT MAX(o.created_at) FROM observations o "
+                        "JOIN edges e ON e.src_kind='observation' "
+                        "AND e.src_id=o.id AND e.type='about' "
+                        "AND e.dst_id=? WHERE o.status='active'",
+                        (eid,)).fetchone()[0] or ""
+                    nobs = self.kg.db.execute(
+                        "SELECT COUNT(*) FROM observations o "
+                        "JOIN edges e ON e.src_kind='observation' "
+                        "AND e.src_id=o.id AND e.type='about' "
+                        "AND e.dst_id=? WHERE o.status='active'",
+                        (eid,)).fetchone()[0]
+                    nwork = self.kg.db.execute(
+                        "SELECT COUNT(*) FROM work_items WHERE entity_id=? "
+                        "AND status IN ('proposed','ready','blocked','claimed')",
+                        (eid,)).fetchone()[0]
+                    desc = (r[1] or "").lower()
+                    historical = any(w in desc for w in
+                                     ("pre-rename", "historical",
+                                      "formerly", "old name"))
+                    current_rename = any(w in desc for w in
+                                         ("after rename", "renamed to",
+                                          "current name", "new name"))
+                    # Explicit current/historical identity evidence
+                    # outranks raw observation volume: the old
+                    # misspelled method had more same-day explorer
+                    # observations than its renamed replacement and
+                    # incorrectly remained canonical.
+                    identity = 2 if current_rename else (0 if historical else 1)
+                    return (1 if (r[0] or "").startswith("structured") else 0,
+                            identity, latest, nobs + nwork)
 
-                canon, dup = sorted((a, b), key=rank)
+                canon, dup = sorted((a, b), key=rank, reverse=True)
                 if self.kg.add_edge("entity", dup, "entity", canon, "duplicates",
                                     f"sweep:{self.judge.name}", v["confidence"],
                                     {"similarity": round(sim, 3), "run": self.run_id},
@@ -2617,8 +2817,9 @@ class Sweep:
         # Exact-key collisions first.
         by_key = {}
         for w in open_work():
-            key = self.kg.work_identity_key(w["type"], w["entity_id"],
-                                            w["title"])
+            key = self.kg.work_identity_key(
+                w["type"], w["entity_id"], w["title"],
+                generation=w["generation"] if "generation" in w else 1)
             if key:
                 by_key.setdefault(key, []).append(w)
         exact_pairs = set()
@@ -2659,6 +2860,8 @@ class Sweep:
             if (wa["entity_id"] and wb["entity_id"] and
                     self.kg.canonical_entity_id(wa["entity_id"]) !=
                     self.kg.canonical_entity_id(wb["entity_id"])):
+                continue
+            if int(wa["generation"] or 1) != int(wb["generation"] or 1):
                 continue
             judged += 1
             v = self.judge_pair("work_item", a, b, text_of[a], text_of[b])
@@ -2774,7 +2977,7 @@ class Sweep:
                 # "deprecated" and "billing still reads it" are
                 # siblings/neighbors, not one observation). Scan all
                 # active claims about the field, not just this one
-                # (Local model full sim 2026-12-29).
+                # (local model full sim 2026-12-29).
                 reader_markers = ("still read", "still reads",
                                   "remaining reader", "only reader",
                                   "pending migration", "still keys",
@@ -2825,6 +3028,15 @@ class Sweep:
         for w in self.kg.db.execute(
                 "SELECT * FROM work_items WHERE status IN "
                 "('proposed','ready','blocked')").fetchall():
+            # A remove-vs-keep contradiction disputes removal, not
+            # every work item that cites the disputed observations.
+            # Miner justification attaches the entity's evidence set,
+            # so blocking migrations/investigations froze the very
+            # prerequisite work that could resolve the dispute
+            # (full sim: nightly_export migration blocked by the
+            # audit keep-claim). Removal work still blocks.
+            if not (w["type"] or "").endswith("removal"):
+                continue
             justifying = [r[0] for r in self.kg.db.execute(
                 "SELECT src_id FROM edges WHERE type='justifies' "
                 "AND dst_kind='work_item' AND dst_id=?", (w["id"],))]
@@ -2842,9 +3054,18 @@ class Sweep:
             changed = False
             for obs in justifying:
                 for e in self.kg.db.execute(
-                        "SELECT src_id,dst_id FROM edges WHERE type='contradicts' "
+                        "SELECT src_id,dst_id,evidence FROM edges "
+                        "WHERE type='contradicts' "
                         "AND valid_until IS NULL AND (src_id=? OR dst_id=?)",
                         (obs, obs)):
+                    try:
+                        evidence = json.loads(e["evidence"] or "{}")
+                    except (ValueError, TypeError):
+                        evidence = {}
+                    if evidence.get("blocks_work") is False:
+                        # Same defect/remedy, disputed derived detail:
+                        # keep the dispute visible, do not freeze work.
+                        continue
                     other = e["dst_id"] if e["src_id"] == obs else e["src_id"]
                     ost = self.kg.db.execute(
                         "SELECT status FROM observations WHERE id=?",

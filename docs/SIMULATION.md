@@ -290,3 +290,52 @@ Results (2026-12-29, mini, local model + BGE-M3):
   work-state changes. Edge census: about 57, duplicates 6,
   justifies 28, related 10, split_from 28; zero legacy types.
   local model shut down, no listener verified after every run.
+
+## External-validity trial (2026-12-29)
+
+Target: `java-raytracer`, a real non-planted Java raytracer
+(97 commits, 2016–2017, 41 Java files, ~3,054 LOC, no tests, vague
+history, repeated renames/refactors). Four overlapping local model
+explorers wrote concurrently; sweep/triage/mine/repeat sweep was
+followed by history-derived probes for duplicates, remove-vs-keep
+contradiction, bundled claims, rename identity, lookalikes,
+README-vs-code, unlinked claims, sandbox refactor, concurrent
+claims, stale-after-removal, reintroduction, and 40-verdict replay.
+Ground truth came from static reachability, git history, and an
+independent audit that did not inspect Ceres. Full design, raw
+reports, adjudication, and limitations:
+`poc/external-results/README.md`.
+
+- Baseline: 323 model calls excluding replay; splitter split
+  31/32 explorer observations into 106 children; no lookalike
+  merges, but canonical rename direction wrong, scoped evidence
+  generalized into false dependency removal, duplicate/conflicting
+  work above gate, and reintroduction work absorbed by prior epoch.
+- Fixes: rename-evidence entity guard + current canonical identity;
+  generation-scoped work identity; splitter claim discipline;
+  signal-first triage; miner dirty hash excluding work-status flips;
+  scoped-evidence/alias-aware miner; immutable observation IDs;
+  WAL/busy-timeout; prompt-versioned judge cache.
+- Fixed rerun: 248 model calls excluding replay; split parents
+  9/32. New failure: derived-detail clamp contradiction blocked
+  shared fix; misspelled method remained canonical.
+- V3 fixes: contradiction `blocks_work` materiality, miner
+  contradiction handling, explicit rename canonical priority,
+  signed-number exact-duplicate identity. V3 rerun: 251 model calls
+  excluding replay, 207 embedding texts, 31 work items, only
+  material PointLight removal blocked, three true renames merged to
+  current identity, no lookalikes, stale suppressed, generation-2
+  work separate, repeat sweep zero calls, replay 0/40 flips.
+- Longitudinal v3: 33/33, 82 calls. Standing full sim v3 found
+  qualified/unqualified alias rejection and migration-blocking
+  contradictions; fixes plus regression tests brought suite to 80.
+  Full sim v4 clean: qualified field merged once, migrations ready,
+  five removals blocked, JK-2005 done/tests 4/4, sweep-3 no
+  work-state changes, local model shutdown verified.
+- Final-code reruns: longitudinal v4 33/33, 82 calls; external v4
+  251 model calls excluding replay, same graph/work/merge/
+  contradiction outcomes as v3, repeat stable, replay 0/40.
+- Verdict: architecture strengthened, practicality claim weakened.
+  Economics improved but remain high; work precision/recall still
+  need human cleanup; one small repo, post-inspection probes, and
+  no cost-matched baseline/ablations limit generality.

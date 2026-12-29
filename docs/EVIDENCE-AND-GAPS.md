@@ -1,10 +1,13 @@
 # Evidence and gaps: is the approach working?
 
-*Written 2026-12-29, in response to the direct question: is this
-working, or do severe gaps remain? Short answer: the architecture
-is proven to be internally coherent and mechanically sound on
-scenarios we designed; it is not yet proven to work on reality.
-Those are different claims, and this document keeps them separate.*
+*Written 2026-12-29 and updated after the first external-validity
+trial the same day. Short answer: the architecture is internally
+coherent, mechanically sound on designed scenarios, and survived
+first contact with one real, non-planted codebase after several
+general bugs were found and fixed. It is not yet proven practical
+or general: economics and work precision remain weak, and one small
+repository cannot establish field performance. Those claims stay
+separate below.*
 
 ## How to read the scores
 
@@ -19,14 +22,14 @@ by a checkpoint failing; the checkpoints are the specification we
 wrote for ourselves. Treat scores as regression tests, not as
 field results.
 
-## (a) Proven by current simulations
+## (a) Proven by current simulations and first external trial
 
 These have direct, dated, reproducible evidence in
 `docs/SIMULATION.md`, `poc/TESTCODEBASE.md`, and
 `poc/longitudinal-results/`:
 
 - **The two halves coexist.** Structured ID-keyed sync (golden
-  path) and fuzzy observation mining share one graph; an agent
+  path) and fuzzy observatilocallyng share one graph; an agent
   observation ("knob X is permanent") correctly abandons
   structured removal work without corrupting the structured lane.
 - **Embeddings are a candidate generator, not a decider.** Measured:
@@ -51,17 +54,38 @@ These have direct, dated, reproducible evidence in
   caches transport failure as a verdict, and a recovery sweep
   completes the deferred work. Fault-injection tests, not just
   code inspection.
-- **Economics are measurable and bounded on this corpus.** Call
+- **Economics are measurable and bounded on these corpora.** Call
   counts by role, verdict distributions, and pruning counters are
   recorded per run; deterministic lanes (exact identity, exact
-  text, obviously-atomic pre-filter, inactive-pair skipping)
-  remove model calls without changing outcomes on the sim corpus.
+  text, obviously-atomic pre-filter, inactive-pair skipping,
+  signal-first triage, dirty-tracked mining) remove model calls
+  without changing designed-scenario outcomes.
+- **First external contact did not collapse the mechanisms.**
+  On `java-raytracer` (97 commits, 41 Java files, ~3,054 LOC,
+  no tests; detail in `poc/external-results/README.md`), four
+  concurrent explorers found real defects, lookalike entities did
+  not merge, true renames merged to current canonical identity,
+  material remove-vs-keep contradiction blocked removal while
+  non-material derived-detail disagreement did not freeze the
+  shared fix, stale claims were suppressed, reintroduction created
+  generation-2 work, concurrent writes were 32/32, concurrent
+  claims had exactly one winner, repeat sweep cost zero calls, and
+  fresh replay flipped 0/40 sampled verdicts. This proves the
+  mechanisms can operate outside the planted corpus; it does not
+  prove recall, precision, or economics at field scale.
+- **External failures were architectural, not checkpoint-shaped.**
+  Baseline over-splitting, description-similarity entity merging,
+  wrong canonical rename direction, scoped-evidence generalization,
+  generation-blind work identity, contradiction-materiality
+  blindness, qualified/unqualified alias rejection, and
+  migration-blocking contradictions each produced a general fix
+  plus regression tests. Suite 64 → 80.
 
 ## (b) Merely plausible
 
 Reasonable extrapolations with indirect support only:
 
-- **A cheap remote judge (small/cheap remote model) would outperform
+- **A cheap remote judge (small/cheap remote or below) would outperform
   the local model** on verdict quality and probably on cost per
   correct verdict. Plausible from general model capability; never
   measured here. Prompt sensitivity could also invert it.
@@ -86,51 +110,58 @@ Reasonable extrapolations with indirect support only:
 Each of these could materially weaken or kill the approach in a
 real deployment. None is answered by current evidence.
 
-1. **External validity.** All evidence comes from a planted
-   codebase and checkpoints we designed, then tuned against.
-   This is the single largest gap. A system can pass every
-   self-written checkpoint and still fail on the first real
-   repository, where issues are not planted, naming is
-   inconsistent, and nobody wrote the ground truth.
-2. **Judge reliability at scale.** Verdicts are sampled from a
-   nondeterministic model. We measure checkpoint outcomes, not
-   verdict error rates. A 2% false-duplicate rate is invisible in
-   33 checkpoints and corrosive over 100k pairs: wrong merges are
-   deletable assertions in principle, but nobody may notice to
-   delete them. False-contradicts similarly blocks work silently.
-   We have no calibration curve (confidence vs accuracy) and no
-   inter-run variance measurement.
-3. **Economics at scale.** Call counts are proven for ~90 days of
-   one small scenario. Pair generation is shortlist-bounded per
-   claim, but claim volume, entity fan-out, and re-judging after
-   edits could make judge volume grow superlinearly in a real
-   fleet. Cost per *correct* verdict — including the cost of
-   wrong ones — is unmeasured.
+1. **External validity beyond one small repo.** The raytracer
+   trial removes the "only planted evidence" objection, but it is
+   one small, single-author, single-language, test-free codebase.
+   Probes were authored after inspecting it, explorers were given
+   territories, and no cost-matched single-agent baseline or formal
+   ablations were run. Larger, multi-author, multi-language,
+   actively changing repositories remain untested. Success here is
+   weak evidence; the failures found were stronger evidence.
+2. **Judge reliability and calibration at scale.** External
+   replay flipped 0/40 sampled verdicts in each of three runs, and
+   no lookalike merges occurred, but that is stability on a small
+   sample, not an error-rate measurement. We still lack hand-labeled
+   pair sets, confidence-vs-accuracy calibration, inter-run variance
+   over larger corpora, and false-duplicate/false-contradicts rates.
+   A 2% false-duplicate rate would be corrosive over 100k pairs even
+   though wrong merges are deletable assertions in principle.
+3. **Economics and work precision.** External model calls fell
+   323 → 251 excluding verdict replay after fixes, but that is still
+   roughly 10.5 calls per conservatively adjudicated distinct
+   actionable item on a ~3k-LOC repo, with duplicate/conflicting/
+   questionable work remaining. Judge volume dominates; splitter
+   retries offset split-quality gains. Claim volume, entity fan-out,
+   and re-judging after edits could still grow superlinearly.
+   Cost per *correct* verdict, including wrong ones and human
+   cleanup, is not yet competitive evidence.
 4. **Semantic ambiguity and nondeterminism.** "Deprecated",
-   "permanent", "still reads it" have context-dependent meanings
-   the judge resolves by vibe. The same pair can flip verdicts
-   across model versions or prompt edits, invalidating cached
-   verdicts in ways we cannot detect. There is no verdict
-   versioning/replay story yet.
-5. **Entity identity under change.** Renames, moves, code
-   generation, and copy-paste create entities that are the same
-   thing with different IDs, or different things with the same
-   name. Fuzzy linking (G2) handles description-only claims on
-   the sim corpus; identity through refactors — the normal state
-   of a real codebase — is untested. Identifier blindness
-   (near-identical text differing only by ID scores ~0.99
-   similar) makes this the easiest place to merge wrongly.
+   "permanent", "still reads it" have context-dependent meanings.
+   Prompt-versioned judge cache keys and replay sampling now exist,
+   and contradiction materiality is explicit, but README-vs-code
+   contradiction recall still failed in the external trial
+   (related, not contradicts), dual-SAH semantics were missed, and
+   model/prompt changes can still invalidate cached beliefs in ways
+   only replay audits would catch.
+5. **Entity identity under change.** External rename probes and
+   history-derived aliases now merge correctly, and distinct exact
+   identifiers are guarded against description-only merging.
+   Qualified/unqualified aliases merge; differently qualified names
+   do not. Still unproven: moves with simultaneous semantic change,
+   copy-paste divergence, generated code, same-name entities across
+   modules, and identity through long refactor chains. Identifier
+   blindness remains the easiest place to merge wrongly.
 6. **Observation quality, trust, and poisoning.** The sim assumes
    honest, competent observers. A confused or adversarial agent
    can inject false "permanent, never remove" claims that block
    legitimate work, or false deprecations that generate harmful
    work. Trust weighting by source is designed-for but unbuilt;
    there is no quarantine, rate limit, or reputation mechanism.
-7. **Concurrency and distributed consistency.** Claiming is atomic
-   in one SQLite database. A real deployment has many writers,
-   possibly many stores, clock skew, and partition behavior.
-   Nothing here proves the invariants survive distribution; the
-   executable spec only proves them single-node.
+7. **Concurrency and distributed consistency.** Concurrent
+   observation writes and claims now have external-trial evidence in
+   one WAL-mode SQLite database. A real deployment may have many
+   stores, clock skew, and partitions; nothing proves the invariants
+   survive distribution. The executable spec remains single-node.
 8. **GC / archive (G7) and roll-ups (G8).** Nothing is ever
    deleted, by design — which means unbounded growth of
    observations, edges, and judge cache. No archive policy, no
@@ -150,12 +181,12 @@ real deployment. None is answered by current evidence.
 Concrete evidence that should change our minds, in rough order of
 decisiveness:
 
-- **Real-codebase trial failure:** point the system at a real,
-  messy repository with concurrent agents and no planted ground
-  truth; if duplicate work, missed contradictions, or wrong
-  merges appear at rates humans must constantly clean up, the
-  core premise (agents can maintain this graph cheaper than
-  humans) is falsified in its current form.
+- **Real-codebase trial failure at larger scale:** the first
+  raytracer trial did not falsify the architecture, but duplicate/
+  conflicting work and economics were above the desired gate before
+  fixes and remain imperfect after. If larger real repositories show
+  wrong merges, missed contradictions, or cleanup rates humans must
+  constantly service, the core premise is falsified in current form.
 - **Judge error-rate measurement:** hand-label a few hundred
   real pairs; if false-duplicate or false-contradicts rates at
   operating confidence exceed ~1–2%, or confidence is
@@ -179,11 +210,14 @@ decisiveness:
 
 ## Bottom line
 
-Working: the mechanisms, invariants, and failure behavior, on
-designed scenarios, with measured economics. Not yet working —
-because not yet tested — everything that depends on reality being
-messier than our checkpoints: real codebases, real agent
-observations, judge error rates, identity through refactors,
-trust, scale, and safe execution. The next evidence that matters
-is not another checkpoint; it is a trial the authors did not
-design the answer to.
+Working: mechanisms, invariants, temporal behavior, identity
+guards, contradiction materiality, and failure behavior on designed
+scenarios plus one real codebase. Weakened: the practicality claim.
+External economics improved 323 → 251 model calls excluding replay,
+but work precision and explorer recall still need human cleanup and
+important semantic issues were missed. Not yet proven: larger real
+codebases, judge error rates/calibration, cost-matched advantage
+over a single agent, trust/poisoning, distributed consistency,
+GC/roll-ups, and safe execution. The next evidence that matters is
+a larger held-out trial with cost-matched baselines and ablations,
+not another self-designed checkpoint.

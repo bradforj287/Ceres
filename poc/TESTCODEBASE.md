@@ -459,3 +459,29 @@ self-designed regression score, not a field result).
   work-state changes. Census: about 57, duplicates 6, justifies
   28, related 10, split_from 28; zero legacy types.
 - local model shut down and verified no listener after every run.
+
+## 2026-12-29 — external-validity trial (raytracer)
+
+Real non-planted target `java-raytracer` (97 commits, 41 Java
+files, ~3,054 LOC, no tests). Four concurrent local model explorers,
+sweep/triage/mine/repeat, history probes, sandbox refactor,
+concurrent claims, stale/reintroduction, 40-verdict replay. Detail
+and raw reports: `poc/external-results/`.
+
+- Baseline 323 model calls excl. replay; over-splitting 31/32 →
+  106 children; wrong canonical renames; false scoped-evidence work;
+  duplicate/conflicting work; reintroduction absorbed by old epoch.
+- Fixed 248 calls; split parents 9/32; derived-detail contradiction
+  blocked shared clamp fix; misspelled method canonical.
+- V3 contradiction materiality + rename canonical priority:
+  251 calls excl. replay, 31 work, only PointLight removal blocked,
+  exact true-rename merges, no lookalikes, stale suppressed,
+  generation-2 work separate, repeat zero calls, replay 0/40.
+- Longitudinal v3 33/33, 82 calls. Full sim v3 exposed
+  qualified/unqualified alias and migration-blocking defects; v4
+  fixes, suite 80, full sim v4 clean (migrations ready, five
+  removals blocked, JK-2005 done/tests 4/4, sweep-3 stable).
+- Final-code longitudinal v4 33/33, 82 calls; external v4 251
+  model calls excl. replay with v3 outcomes preserved.
+- Honest verdict: mechanisms strengthened; economics/work
+  precision/recall remain weak; no cost-matched baseline/ablations.
