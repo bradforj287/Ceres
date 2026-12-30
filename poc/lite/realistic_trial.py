@@ -10,9 +10,9 @@ judges dispatch, and creates workflow items in the dummy workflow
 system.  Output is a JSON report for qualitative vetting of
 observations, clusters, and dispatch decisions -- not only metrics.
 
-Run on the Mac mini (LocalModel local):
+Run on the local machine (Local model local):
   constellation-lab/.venv/bin/python poc/lite/realistic_trial.py \
-    --repo ~/bridge-watch/bridge --out /tmp/lite-realistic \
+    --repo ~/example-bridge --out /tmp/lite-realistic \
     --judge local --model BAAI/bge-m3 --explorers 4 --seed 7
 """
 from __future__ import annotations
@@ -150,7 +150,7 @@ def main(argv=None):
     if args.path == "agentic" and ask:
         from lite.agentic import AgenticConsolidator
         result = AgenticConsolidator(
-            kg, lambda p: ask(p, max_tokens=700),
+            kg, lambda p: ask(p, max_tokens=2000),
             workflow_system=workflow,
             max_unclustered=max(20, len(kg.list_observations(limit=500))),
             max_tool_calls=120, max_model_calls=120).run()

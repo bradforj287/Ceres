@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Ceres Lite invariants: flattened storage, same load-bearing behavior."""
+import json
 import os
+import re
 import sqlite3
 import sys
 import tempfile
@@ -9,12 +11,22 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import kg as kgmod  # noqa: E402
 import lite  # noqa: E402
+from lite import agentic
 from lite.agentic import ConsolidatorTools  # noqa: E402
 from lite.core import LiteKG  # noqa: E402
 from lite.dummy_workflow import DummyWorkflowSystem  # noqa: E402
 
 
 class LiteTest(unittest.TestCase):
+    def test_batch_line_protocol_parser(self):
+        action = agentic.parse_model_action(
+            "apply_consolidation b1\n"
+            "create|new1|O1,O2|summary|reason\n"
+            "dispatch|new1|title|reason")
+        self.assertEqual(action["tool"], "apply_consolidation")
+        self.assertEqual(action["args"]["operations"][0][2],
+                         ["O1", "O2"])
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.db = os.path.join(self.tmp.name, "lite.db")
@@ -821,6 +833,231 @@ class AgenticConsolidatorTest(unittest.TestCase):
         self.assertEqual(out3["epoch"], 2)
         self.assertEqual(workflow.created_count, 2)
         self.assertIn(":epoch:2", out3["idempotency_key"])
+
+
+class BatchRecoveryTest(unittest.TestCase):
+    """Astra P0.1/P0.2: batch action + recover unfinished decisions."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = os.path.join(self.tmp.name, "lite.db")
+        self.kg = lite.LiteKG(self.db, kgmod.get_embedder("hash"))
+        self.kg.set_clock("2027-01-01T12:00:00+00:00")
+
+    def tearDown(self):
+        self.kg.db.close()
+        self.tmp.cleanup()
+
+    def reopen(self):
+        self.kg.db.close()
+        self.kg = lite.LiteKG(self.db, kgmod.get_embedder("hash"))
+        self.kg.set_clock("2027-01-01T12:00:00+00:00")
+
+    def unclustered(self):
+        return self.kg.db.execute(
+            "SELECT COUNT(*) FROM observations WHERE status='active' "
+            "AND cluster_id IS NULL").fetchone()[0]
+
+    def test_batch_refs_receipts_duplicate_and_dependents(self):
+        from lite.agentic import ConsolidatorTools
+        from lite.dummy_workflow import DummyWorkflowSystem
+        for oid, text, author in [
+                ("obs:1", "retry loop has no exit", "agent:a"),
+                ("obs:2", "retry loop stuck at root", "agent:b"),
+                ("obs:3", "icon misaligned", "agent:c")]:
+            self.kg.observe(oid, text, author)
+        workflow = DummyWorkflowSystem()
+        tools = ConsolidatorTools(self.kg, workflow)
+        ops = [
+            {"kind": "create", "ref": "new1",
+             "observations": ["obs:1", "obs:2"],
+             "summary": "retry loop has no exit",
+             "reason": "same issue, agreeing"},
+            {"kind": "dispatch", "target": "new1",
+             "title": "Investigate retry loop",
+             "reason": "two independent traces"},
+            {"kind": "create", "ref": "weak",
+             "observations": ["obs:3"], "summary": "icon misaligned",
+             "reason": "distinct weak signal"},
+            {"kind": "defer", "target": "weak",
+             "reason": "cosmetic only"},
+        ]
+        out = tools.apply_consolidation(ops, batch_id="batch-1")
+        self.assertEqual([r["status"] for r in out["receipts"]],
+                         ["applied"] * 4)
+        self.assertEqual(workflow.created_count, 1)
+        # Duplicate submission: already applied, no replay.
+        again = tools.apply_consolidation(ops, batch_id="batch-1")
+        self.assertEqual([r["status"] for r in again["receipts"]],
+                         ["already_applied"] * 4)
+        self.assertEqual(workflow.created_count, 1)
+        # Invalid create blocks dependent dispatch; independent op ok.
+        self.kg.observe("obs:4", "another weak thing", "agent:d")
+        bad = tools.apply_consolidation([
+            {"kind": "create", "ref": "bad",
+             "observations": ["obs:missing"], "summary": "x",
+             "reason": "invalid observation"},
+            {"kind": "dispatch", "target": "bad", "title": "x",
+             "reason": "dependent on failed create"},
+            {"kind": "create", "ref": "ok", "observations": ["obs:4"],
+             "summary": "another weak thing", "reason": "distinct"},
+            {"kind": "defer", "target": "ok", "reason": "weak"},
+        ], batch_id="batch-bad")
+        self.assertEqual([r["status"] for r in bad["receipts"]],
+                         ["rejected", "rejected", "applied", "applied"])
+        self.assertEqual(workflow.created_count, 1)
+
+    def test_agent_path_cap_restart_decisions_once_idle_free(self):
+        # Recovery A on actual agent path (not pipeline): 6 atomic,
+        # cap 2/pass, restart between passes, 4/2/0, fourth free.
+        from lite.agentic import AgenticConsolidator, ScriptedModel
+        from lite.dummy_workflow import DummyWorkflowSystem
+        for i in range(6):
+            self.kg.observe(f"obs:{i}", f"helper h{i} unused",
+                            f"agent:{i}")
+        workflow = DummyWorkflowSystem()
+        for expected in (4, 2, 0):
+            # Dynamic scripted model: batch-create+defer remaining
+            # scoped observations parsed from prompt.
+            class Model(ScriptedModel):
+                def __call__(self, prompt):
+                    if getattr(self, "_done", False):
+                        return json.dumps({
+                            "tool": "finish",
+                            "args": {"summary": "pass complete"},
+                            "reason": "scoped work decided"})
+                    self._done = True
+                    seg = prompt.split(
+                        "Remaining bounded observations", 1)[-1]
+                    seg = seg.split("Clusters awaiting", 1)[0]
+                    ids = re.findall(r'"id":"(obs:\d+)"', seg)
+                    ops = []
+                    for oid in ids:
+                        ref = "r" + oid.split(":")[1]
+                        ops.append({"kind": "create", "ref": ref,
+                                    "observations": [oid],
+                                    "summary": f"helper {oid} unused",
+                                    "reason": "distinct signal"})
+                        ops.append({"kind": "defer", "target": ref,
+                                    "reason": "low priority"})
+                    return json.dumps({
+                        "tool": "apply_consolidation",
+                        "args": {"batch_id": f"cap-{expected}",
+                                 "operations": ops},
+                        "reason": "batch straightforward cases"})
+            result = AgenticConsolidator(
+                self.kg, Model([]), workflow_system=workflow,
+                max_unclustered=2).run()
+            self.assertEqual(self.unclustered(), expected)
+            self.assertEqual(result["outstanding"]["awaiting_judgment"], 0)
+            self.reopen()
+        fourth = AgenticConsolidator(
+            self.kg, ScriptedModel([]), workflow_system=workflow,
+            max_unclustered=2).run()
+        self.assertEqual(fourth["model_calls"], 0)
+        self.assertEqual(fourth["outstanding"],
+                         {"unclustered": 0, "awaiting_judgment": 0,
+                          "reserved_dispatch": 0})
+
+    def test_malformed_and_budget_resume_pending_decision(self):
+        # Recovery B: assignment then malformed output; restart with
+        # zero new observations; pending cluster reaches decision.
+        from lite.agentic import AgenticConsolidator, ScriptedModel
+        from lite.dummy_workflow import DummyWorkflowSystem
+        self.kg.observe("obs:1", "legacy flag unread", "agent:a")
+        workflow = DummyWorkflowSystem()
+        model = ScriptedModel([
+            {"tool": "create_cluster",
+             "args": {"observation_id": "obs:1",
+                      "summary": "legacy flag unread",
+                      "reason": "new signal"},
+             "reason": "cluster first"},
+            '{"tool":"apply_consolidation","args":{"operations":[',  # truncated
+            '{"tool":"apply_consolidation","args":{"operations":[',  # retry truncated
+        ])
+        first = AgenticConsolidator(
+            self.kg, model, workflow_system=workflow).run()
+        self.assertEqual(first["paused"], "unparseable_model_output")
+        self.assertEqual(first["outstanding"]["unclustered"], 0)
+        self.assertEqual(first["outstanding"]["awaiting_judgment"], 1)
+        self.reopen()
+
+        class Decide(ScriptedModel):
+            def __call__(self, prompt):
+                if getattr(self, "_done", False):
+                    return json.dumps({"tool": "finish",
+                                       "args": {"summary": "decided"},
+                                       "reason": "pending resolved"})
+                self._done = True
+                m = re.search(r'"id":"(cluster:[0-9a-f-]{36})"', prompt)
+                return json.dumps({
+                    "tool": "apply_consolidation",
+                    "args": {"batch_id": "resume-1", "operations": [
+                        {"kind": "dispatch", "target": m.group(1),
+                         "title": "Investigate legacy flag",
+                         "reason": "pending concrete signal"}]},
+                    "reason": "resume pending decision"})
+        second = AgenticConsolidator(
+            self.kg, Decide([]), workflow_system=workflow).run()
+        self.assertEqual(second["outstanding"]["awaiting_judgment"], 0)
+        self.assertEqual(workflow.created_count, 1)
+        # Budget stop variant: one model call creates, pass pauses,
+        # pending persists.
+        self.kg.observe("obs:2", "other helper unused", "agent:b")
+        third = AgenticConsolidator(
+            self.kg, ScriptedModel([
+                {"tool": "create_cluster",
+                 "args": {"observation_id": "obs:2",
+                          "summary": "other helper unused",
+                          "reason": "new signal"},
+                 "reason": "cluster"}]),
+            workflow_system=workflow, max_model_calls=1).run()
+        self.assertEqual(third["paused"], "model_call_budget")
+        self.assertEqual(third["outstanding"]["awaiting_judgment"], 1)
+
+    def test_reserved_dispatch_reconciles_on_restart_runner(self):
+        # Recovery C: crash after remote creation; normal runner
+        # restart reconciles same key, one workflow, zero model calls
+        # when nothing else outstanding.
+        from lite.agentic import AgenticConsolidator, ConsolidatorTools
+        from lite.dummy_workflow import DummyWorkflowSystem
+        self.kg.observe("obs:1", "legacy flag unread", "agent:a")
+        workflow = DummyWorkflowSystem()
+        tools = ConsolidatorTools(self.kg, workflow)
+        out = tools.apply_consolidation([
+            {"kind": "create", "ref": "c1", "observations": ["obs:1"],
+             "summary": "legacy flag unread", "reason": "signal"},
+            {"kind": "dispatch", "target": "c1",
+             "title": "Investigate legacy flag",
+             "reason": "concrete signal"},
+        ], batch_id="crash-batch",
+            after_remote_create=lambda created: (_ for _ in ()).throw(
+                RuntimeError("crash after remote creation")))
+        self.assertEqual(out["receipts"][1]["status"], "pending")
+        self.assertEqual(workflow.created_count, 1)
+        self.reopen()
+        result = AgenticConsolidator(
+            self.kg, __import__(
+                "lite.agentic", fromlist=["ScriptedModel"]).ScriptedModel([]),
+            workflow_system=workflow).run()
+        self.assertEqual(result["model_calls"], 0)
+        self.assertEqual(workflow.created_count, 1)
+        self.assertEqual(result["outstanding"]["reserved_dispatch"], 0)
+        self.assertEqual(len(result["recovered_reserved"]), 1)
+
+    def test_compact_summaries_pagination_complete_flag(self):
+        from lite.agentic import ConsolidatorTools
+        tools = ConsolidatorTools(self.kg)
+        for i in range(3):
+            self.kg.observe(f"obs:{i}", f"signal {i}", "agent:a")
+            tools.create_cluster(f"obs:{i}", f"signal {i}", "seed")
+        page = tools.list_cluster_summaries(limit=2)
+        self.assertEqual((page["total"], page["returned"],
+                          page["complete"]), (3, 2, False))
+        page2 = tools.list_cluster_summaries(
+            limit=2, cursor=page["next_cursor"])
+        self.assertEqual((page2["returned"], page2["complete"]),
+                         (1, True))
 
 
 class LinkedIdTests(unittest.TestCase):

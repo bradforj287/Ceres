@@ -11,7 +11,7 @@ A. Agent-selected retrieval/dispatch:
    cluster IDs, dispatch/defer decisions and rationales are saved.
 
 Scripted mode: a stronger agent authors the action sequence
-(labelled honestly).  LocalModel mode: the local model chooses tools
+(labelled honestly).  Local model mode: the local model chooses tools
 itself through the same loop -- that is the local-agent evidence.
 """
 from __future__ import annotations
@@ -35,6 +35,7 @@ from lite.dummy_workflow import DummyWorkflowSystem  # noqa: E402
 def seed_cluster(kg, tools, oid, text, author, summary):
     kg.observe(oid, text, author)
     created = tools.create_cluster(oid, summary, "seed fixture")
+    tools.defer(created["id"], "seed fixture: pre-existing decision")
     return created["id"]
 
 
@@ -102,6 +103,7 @@ def large_fixture(model_factory, embedder, n_noise=60):
         kg.observe(oid, f"settings icon alignment looks off by a "
                         f"pixel (report {i})", f"agent:weak-{i}")
         tools.join_cluster(oid, weak, "seed repeated weak signal")
+    tools.defer(weak, "seed fixture: weak signal previously deferred")
     # Batch: buried paraphrase, opposing claim, high-impact singleton.
     kg.observe("obs:buried",
                "when storage fills up, queued retries vanish without "
@@ -213,12 +215,16 @@ def scripted_factory(name, ids):
                   "cluster_id": weak,
                   "reason": "another repeat of cosmetic alignment"},
          "reason": "same weak issue, agreeing"},
-        {"tool": "defer",
-         "args": {"cluster_id": weak,
-                  "reason": "six reports but cosmetic one-pixel "
-                            "alignment; repeated weak signal does not "
-                            "merit a workflow slot now"},
-         "reason": "evidence changes action: defer weak repeat"},
+        {"tool": "apply_consolidation",
+         "args": {"batch_id": "large-fixture-decisions", "operations": [
+             {"kind": "dispatch", "target": buried,
+              "title": "Investigate retry queue silent drops",
+              "reason": "independent traces agree jobs vanish on disk full"},
+             {"kind": "defer", "target": weak,
+              "reason": "six reports but cosmetic one-pixel alignment; "
+                        "repeated weak signal does not merit a slot"},
+         ]},
+         "reason": "batch straightforward dispatch/defer decisions"},
     ]
 
     class DynamicScript(ScriptedModel):
@@ -230,17 +236,33 @@ def scripted_factory(name, ids):
             seg = prompt.rsplit('"tool": "create_cluster"', 1)[-1]
             m = re.findall(r"cluster:[0-9a-f-]{36}", seg)
             cid = m[0] if m else buried
+            # Opposing cluster is awaiting in prompt scope.
+            awaiting = prompt.split("Clusters awaiting judgment in scope:",1)[-1]
+            pairs = re.findall(
+                r'"id":"(cluster:[0-9a-f-]{36})"'
+                r'(?:,"alias":"[^"]*")?,"guid":[^,]+,'
+                r'"summary":"([^"]*)"', awaiting)
+            cid = next((x for x, summary in pairs
+                        if "revoked" in summary), cid)
+            opposing = next((x for x, summary in pairs
+                             if x != cid and "backpressure" in summary),
+                            None)
             if not getattr(self, "_dispatched", False):
                 self._dispatched = True
+                ops = [{"kind": "dispatch", "target": cid,
+                        "title": "Investigate revoked-token expiry",
+                        "reason": "single observation but security-critical: "
+                                  "revoked sessions valid indefinitely"}]
+                if opposing:
+                    ops.append({"kind": "defer", "target": opposing,
+                                "reason": "competing intentional-backpressure "
+                                          "claim preserved; no dispatch "
+                                          "until investigators resolve"})
                 return json.dumps({
-                    "tool": "dispatch",
-                    "args": {"cluster_id": cid,
-                             "title": "Investigate revoked-token expiry",
-                             "rationale": "single observation but "
-                                          "security-critical: revoked "
-                                          "sessions valid indefinitely; "
-                                          "quiet area, concrete evidence"},
-                    "reason": "high-impact singleton merits slot now"})
+                    "tool": "apply_consolidation",
+                    "args": {"batch_id": "large-fixture-final",
+                             "operations": ops},
+                    "reason": "batch singleton dispatch + opposing defer"})
             return json.dumps({"tool": "finish",
                                "args": {"summary": "done"},
                                "reason": "batch complete"})
@@ -266,7 +288,7 @@ def main(argv=None):
         judge.start()
         try:
             factory = lambda name, ids: (  # noqa: E731
-                lambda prompt: local_ask(prompt, max_tokens=700))
+                lambda prompt: local_ask(prompt, max_tokens=8000))
             reports = [small_fixture(factory, embedder),
                        large_fixture(factory, embedder)]
         finally:

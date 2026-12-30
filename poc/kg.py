@@ -347,14 +347,14 @@ def validate_claims(parent_text: str, claims: list[str]) -> list[str] | None:
 
 
 class LocalModelJudge:
-    """Local agent LocalModel 1.5 on the mini, via its loopback OpenAI-style API.
+    """Local model locally, via its loopback OpenAI-style API.
 
-    Starts muse-inference once for the whole sweep (ask-local would restart
+    Starts local-inference once for the whole sweep (ask-local would restart
     it per call), judges all pairs, then shuts it down if we started it —
     the server wires ~19 GB, so it must not be left running.
     """
 
-    name = "local-1.5 (local)"
+    name = "local-model (local)"
     BASE = "http://127.0.0.1:8000/v1"
 
     def __init__(self, effort: str = "low"):
@@ -362,6 +362,7 @@ class LocalModelJudge:
         self.proc = None
         self.parse_failures = 0
         self.calls = 0
+        self.usage = []
 
     def _up(self) -> bool:
         try:
@@ -373,11 +374,11 @@ class LocalModelJudge:
     def start(self):
         if self._up():
             return
-        local_dir = os.path.expanduser("~/local-test")
-        exe = os.path.join(local_dir, ".venv/bin/muse-inference")
+        local_dir = os.path.expanduser("~/local-model-test")
+        exe = os.path.join(local_dir, ".venv/bin/local-inference")
         if not os.path.exists(exe):
             raise ModelUnavailable(
-                f"muse-inference not found at {exe}")
+                f"local-inference not found at {exe}")
         log = open("/tmp/kg-local-serve.log", "ab")
         self.proc = subprocess.Popen(
             [exe, "serve"], cwd=local_dir, stdout=log, stderr=log,
@@ -387,11 +388,11 @@ class LocalModelJudge:
                 return
             if self.proc.poll() is not None:
                 raise ModelUnavailable(
-                    "muse-inference exited early; "
+                    "local-inference exited early; "
                     "see /tmp/kg-local-serve.log")
             time.sleep(1)
         raise ModelUnavailable(
-            "local server did not come up within 120s")
+            "local model server did not come up within 120s")
 
     def close(self):
         if self.proc is not None:
@@ -409,7 +410,7 @@ class LocalModelJudge:
 
     def _ask(self, prompt: str, max_tokens: int = 400) -> str:
         body = json.dumps({
-            "model": "local_1_5",
+            "model": "local-model",
             "messages": [{"role": "user", "content": prompt}],
             "reasoning_effort": self.effort,
             "max_tokens": max_tokens,
@@ -417,9 +418,16 @@ class LocalModelJudge:
         req = urllib.request.Request(
             self.BASE + "/chat/completions", data=body,
             headers={"Content-Type": "application/json"})
+        t0 = time.time()
         try:
             with urllib.request.urlopen(req, timeout=300) as r:
                 d = json.load(r)
+            usage = d.get("usage") or {}
+            self.usage.append({
+                "prompt_tokens": usage.get("prompt_tokens"),
+                "completion_tokens": usage.get("completion_tokens"),
+                "max_tokens": max_tokens,
+                "elapsed_s": round(time.time() - t0, 3)})
             return d["choices"][0]["message"]["content"]
         except urllib.error.HTTPError as e:
             raise ModelUnavailable(
@@ -478,7 +486,7 @@ class LocalModelJudge:
 
 class StubJudge:
     """Deterministic lexical stub with the real interface. Fallback only —
-    used if LocalModel is unavailable; results with it prove plumbing, not
+    used if Local model is unavailable; results with it prove plumbing, not
     judge quality."""
 
     name = "stub (lexical, fallback)"
@@ -486,6 +494,7 @@ class StubJudge:
     def __init__(self):
         self.parse_failures = 0
         self.calls = 0
+        self.usage = []
         self.splitter_calls = 0
 
     def start(self):
@@ -1579,7 +1588,7 @@ class KG:
             else:
                 # Historical/audit search returns observations as
                 # written: split parents, not their atomic children
-                # (children crowd the parent out of top-k; LocalModel
+                # (children crowd the parent out of top-k; Local model
                 # 2026-12-29 day-30). Claim-level history stays in
                 # the DB / family views.
                 sql += " WHERE parent_id IS NULL"
@@ -1935,7 +1944,7 @@ def _entity_alias_plausible(a, b) -> bool:
 
 class Sweep:
     # floor: shortlist similarity threshold, embedder-calibrated.
-    # 0.6 for semantic embedders, calibrated on the LocalModel+BGE-M3
+    # 0.6 for semantic embedders, calibrated on the Local model+BGE-M3
     # 2026-12-29 longitudinal run: every duplicate verdict had
     # sim >= 0.726 and every contradicts >= 0.617, while pairs below
     # 0.6 were 11/18 unrelated and 7/18 related (related edges are
@@ -2030,7 +2039,7 @@ class Sweep:
         if cached and cached["verdict"] == "parse_failure":
             # Bounded retry: a pair the judge persistently cannot
             # answer must not burn a call every sweep forever
-            # (LocalModel 90-day run: 1 call/sweep at day 88/90).
+            # (Local model 90-day run: 1 call/sweep at day 88/90).
             # Retry up to 2 attempts, then cool down 30 days.
             last = (cached["last_attempt"] or "")[:10]
             age = ((datetime.fromisoformat(self.today).date()
@@ -2470,7 +2479,7 @@ class Sweep:
         # unlinked ones: a claim linked to the reader service but
         # naming the field verbatim must also link to the field, or
         # derivation never sees the reader claim and field-removal
-        # work goes ready while still read (LocalModel full sim
+        # work goes ready while still read (Local model full sim
         # 2026-12-29: legacy_user_id ready, billing still reading).
         # Only distinctive identifiers (underscore/hyphen) qualify
         # for this widening; generic names stay unlinked-lane only.
@@ -2599,7 +2608,7 @@ class Sweep:
         pairs, neighbors = self.shortlist_pairs(rows, self.floor)
         # Sibling claims split from one bundled observation are
         # coherent by construction (one author, one source): never
-        # judge them against each other. LocalModel 2026-12-29: the
+        # judge them against each other. Local model 2026-12-29: the
         # day-60 bundle's "deprecated again" child was judged to
         # contradict its own "reintroduced" sibling, and the
         # resulting contradiction precondition blocked the fresh
@@ -2645,7 +2654,7 @@ class Sweep:
                 # A keep/do-not-remove recommendation is never a
                 # duplicate of a factual claim, however similar the
                 # wording: merging it away silently deletes the
-                # normative position (LocalModel 2026-12-29: day-12
+                # normative position (Local model 2026-12-29: day-12
                 # "Do not remove..., billing audit still reads it"
                 # merged into the factual billing-reads claim).
                 verdict = "related"
@@ -2704,7 +2713,7 @@ class Sweep:
     def _temporal_supersession(self, a, b) -> bool:
         """A later state-change claim superseding an earlier state
         description is temporal progression, not contradiction
-        (LocalModel 90-day run: "billing still reads" vs "billing
+        (Local model 90-day run: "billing still reads" vs "billing
         migrated" judged contradicts and blocked cleanup forever).
         Normative claims (keep/do-not-remove) are never superseded
         this way; those need explicit resolution."""
@@ -3002,7 +3011,7 @@ class Sweep:
                 # "deprecated" and "billing still reads it" are
                 # siblings/neighbors, not one observation). Scan all
                 # active claims about the field, not just this one
-                # (LocalModel full sim 2026-12-29).
+                # (Local model full sim 2026-12-29).
                 reader_markers = ("still read", "still reads",
                                   "remaining reader", "only reader",
                                   "pending migration", "still keys",
@@ -3110,7 +3119,7 @@ class Sweep:
                     self.log("work_blocked_contradiction", blocked[-1])
             # Textual normative dispute: an active keep/do-not-remove
             # claim about the target blocks removal work even when
-            # the judge missed the contradicts edge (LocalModel attempt
+            # the judge missed the contradicts edge (Local model attempt
             # 2: temporal prompt guidance suppressed remove-vs-keep).
             if w["entity_id"] and (w["type"] or "").endswith("removal"):
                 for o in self.kg.db.execute(

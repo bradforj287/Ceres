@@ -1,0 +1,3750 @@
+{
+ "schema": "ceres-lite-batching-recovery-evidence-v1",
+ "date": "2026-12-30",
+ "manifest": {
+  "input_sha256": "f87c26d3492ff1183ae5e7c8f03adefbe49b07feabf29c5e1555c68db6869574",
+  "observations": 31,
+  "observation_ids": [
+   "obs:observer-0-1",
+   "obs:observer-0-2",
+   "obs:observer-0-3",
+   "obs:observer-1-1",
+   "obs:observer-1-2",
+   "obs:observer-1-3",
+   "obs:observer-1-4",
+   "obs:observer-2-1",
+   "obs:observer-2-2",
+   "obs:observer-2-3",
+   "obs:observer-2-4",
+   "obs:observer-3-1",
+   "obs:observer-3-2",
+   "obs:observer-3-3",
+   "obs:observer-3-4",
+   "obs:observer-4-1",
+   "obs:observer-4-2",
+   "obs:observer-4-3",
+   "obs:observer-4-4",
+   "obs:observer-5-1",
+   "obs:observer-5-2",
+   "obs:observer-5-3",
+   "obs:observer-5-4",
+   "obs:observer-6-1",
+   "obs:observer-6-2",
+   "obs:observer-6-3",
+   "obs:observer-6-4",
+   "obs:observer-7-1",
+   "obs:observer-7-2",
+   "obs:observer-7-3",
+   "obs:observer-7-4"
+  ],
+  "model": "local-model",
+  "embedding_model": "BAAI/bge-m3",
+  "effort": "low",
+  "temperature": 0,
+  "initial_database_state": "fresh in-memory; clock 2026-12-29T12:00:00+00:00; no clusters/workflows",
+  "output_limits": {
+   "raw": 2000,
+   "single8": 700,
+   "batch8": 5000,
+   "batch31": 8000,
+   "pipeline_proposal": 900,
+   "reviewer": 4000
+  },
+  "discovery": {},
+  "gold_provenance": "frozen prior model-generated reference (model agreement)",
+  "gold_count": 23,
+  "gold_sha256": "1e4f21e43eb627779d6f8bcc9612391fb357af0e0c6427c82bfe1b97839f1c16"
+ },
+ "reference_label_note": "Frozen prior model-generated reference; scores are model agreement, not independent human ground truth.",
+ "old_taskd_2026_12_29": {
+  "raw": {
+   "candidates": 23,
+   "recognized": 23,
+   "misses": 0,
+   "tokens": 7020,
+   "tokens_per_recognized": 305
+  },
+  "pipeline": {
+   "candidates": 18,
+   "recognized": 17,
+   "misses": 6,
+   "tokens_counted": 11710,
+   "tokens_per_recognized_counted": 689,
+   "accounting": "proposal only; judge uncounted"
+  },
+  "agentic_single_action": {
+   "dispatched_candidates": 16,
+   "recognized_dispatched_subset": 15,
+   "apparent_misses": 8,
+   "calls": 78,
+   "tokens": 324467,
+   "tokens_per_recognized": 21631,
+   "scoring_flaw": "recognition conflated with prioritization; deferred/pending clusters not exported"
+  }
+ },
+ "final_fair_rerun": {
+  "per_arm": {
+   "raw": {
+    "candidates_recognized": 23,
+    "distinct_gold_recognized": 23,
+    "misses": 0,
+    "missed_gold_indices": [],
+    "duplicate_candidates": 0,
+    "false_splits": 0,
+    "false_merges": 0,
+    "competing_collapsed": 0,
+    "verdicts": {
+     "verified": 23
+    },
+    "decisions": {
+     "candidate_no_dispatch_policy": 23
+    },
+    "distinct_gold_dispatched": 0,
+    "dispatched_gold_indices": [],
+    "consolidation_tokens": 7082,
+    "model_calls": 1,
+    "elapsed_s": 83.415,
+    "tokens_per_recognized_issue": 307.9,
+    "tokens_per_useful_dispatch": null
+   },
+   "pipeline": {
+    "candidates_recognized": 30,
+    "distinct_gold_recognized": 23,
+    "misses": 0,
+    "missed_gold_indices": [],
+    "duplicate_candidates": 7,
+    "false_splits": 7,
+    "false_merges": 0,
+    "competing_collapsed": 0,
+    "verdicts": {
+     "verified": 23,
+     "duplicate": 7
+    },
+    "decisions": {
+     "candidate_ready": 15,
+     "recognized_no_candidate": 15
+    },
+    "distinct_gold_dispatched": 0,
+    "dispatched_gold_indices": [],
+    "consolidation_tokens": 42597,
+    "model_calls": 56,
+    "elapsed_s": 509.536,
+    "tokens_per_recognized_issue": 1852.0,
+    "tokens_per_useful_dispatch": null
+   },
+   "single8": {
+    "candidates_recognized": 28,
+    "distinct_gold_recognized": 23,
+    "misses": 0,
+    "missed_gold_indices": [],
+    "duplicate_candidates": 5,
+    "false_splits": 5,
+    "false_merges": 0,
+    "competing_collapsed": 0,
+    "verdicts": {
+     "verified": 23,
+     "duplicate": 5
+    },
+    "decisions": {
+     "dispatched": 26,
+     "deferred": 2
+    },
+    "distinct_gold_dispatched": 21,
+    "dispatched_gold_indices": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16,
+     17,
+     18,
+     19,
+     20
+    ],
+    "consolidation_tokens": 513161,
+    "model_calls": 135,
+    "elapsed_s": 2206.202,
+    "tokens_per_recognized_issue": 22311.3,
+    "tokens_per_useful_dispatch": 24436.2
+   },
+   "batch8": {
+    "candidates_recognized": 23,
+    "distinct_gold_recognized": 23,
+    "misses": 0,
+    "missed_gold_indices": [],
+    "duplicate_candidates": 0,
+    "false_splits": 0,
+    "false_merges": 0,
+    "competing_collapsed": 0,
+    "verdicts": {
+     "verified": 23
+    },
+    "decisions": {
+     "dispatched": 20,
+     "deferred": 3
+    },
+    "distinct_gold_dispatched": 20,
+    "dispatched_gold_indices": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     11,
+     12,
+     13,
+     14,
+     16,
+     17,
+     18,
+     19,
+     20,
+     21
+    ],
+    "consolidation_tokens": 398076,
+    "model_calls": 136,
+    "elapsed_s": 1335.619,
+    "tokens_per_recognized_issue": 17307.7,
+    "tokens_per_useful_dispatch": 19903.8
+   },
+   "batch31": {
+    "candidates_recognized": 23,
+    "distinct_gold_recognized": 23,
+    "misses": 0,
+    "missed_gold_indices": [],
+    "duplicate_candidates": 0,
+    "false_splits": 0,
+    "false_merges": 0,
+    "competing_collapsed": 0,
+    "verdicts": {
+     "verified": 23
+    },
+    "decisions": {
+     "dispatched": 21,
+     "deferred": 2
+    },
+    "distinct_gold_dispatched": 21,
+    "dispatched_gold_indices": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     16,
+     17,
+     18,
+     19,
+     20,
+     21
+    ],
+    "consolidation_tokens": 296277,
+    "model_calls": 83,
+    "elapsed_s": 1032.837,
+    "tokens_per_recognized_issue": 12881.6,
+    "tokens_per_useful_dispatch": 14108.4
+   },
+   "batch8-r2": {
+    "candidates_recognized": 26,
+    "distinct_gold_recognized": 23,
+    "misses": 0,
+    "missed_gold_indices": [],
+    "duplicate_candidates": 3,
+    "false_splits": 3,
+    "false_merges": 0,
+    "competing_collapsed": 0,
+    "verdicts": {
+     "verified": 23,
+     "duplicate": 3
+    },
+    "decisions": {
+     "dispatched": 24,
+     "deferred": 2
+    },
+    "distinct_gold_dispatched": 21,
+    "dispatched_gold_indices": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     16,
+     17,
+     18,
+     19,
+     20,
+     21
+    ],
+    "consolidation_tokens": 337350,
+    "model_calls": 104,
+    "elapsed_s": 1153.995,
+    "tokens_per_recognized_issue": 14667.4,
+    "tokens_per_useful_dispatch": 16064.3
+   }
+  },
+  "usage": {
+   "batch8": {
+    "calls": 136,
+    "prompt_tokens": 380589,
+    "completion_tokens": 17487,
+    "total_tokens": 398076,
+    "elapsed_s": 1335.619,
+    "retries": 0,
+    "max_tokens_per_call": 5000
+   },
+   "batch31": {
+    "calls": 83,
+    "prompt_tokens": 283201,
+    "completion_tokens": 13076,
+    "total_tokens": 296277,
+    "elapsed_s": 1032.837,
+    "retries": 0,
+    "max_tokens_per_call": 8000
+   },
+   "batch8-r2": {
+    "calls": 104,
+    "prompt_tokens": 322772,
+    "completion_tokens": 14578,
+    "total_tokens": 337350,
+    "elapsed_s": 1153.995,
+    "retries": 0,
+    "max_tokens_per_call": 5000
+   },
+   "blind-reviewer": {
+    "calls": 6,
+    "prompt_tokens": 19656,
+    "completion_tokens": 6234,
+    "total_tokens": 25890,
+    "elapsed_s": 192.954,
+    "retries": 0,
+    "max_tokens_per_call": 4000
+   },
+   "pipeline": {
+    "calls": 56,
+    "judge_splitter_calls": 43,
+    "proposal_calls": 14,
+    "prompt_tokens": 29429,
+    "completion_tokens": 13168,
+    "elapsed_s": 509.536,
+    "retries": 0,
+    "token_accounting_complete": true,
+    "total_tokens": 42597
+   },
+   "raw": {
+    "calls": 1,
+    "prompt_tokens": 5090,
+    "completion_tokens": 1992,
+    "total_tokens": 7082,
+    "elapsed_s": 83.415,
+    "retries": 0,
+    "max_tokens_per_call": 2000,
+    "source": "batch-recovery3 checkpoint; resumed usage overwritten in later checkpoint chain, restored from recorded run"
+   },
+   "single8": {
+    "calls": 135,
+    "prompt_tokens": 486155,
+    "completion_tokens": 27006,
+    "total_tokens": 513161,
+    "elapsed_s": 2206.202,
+    "retries": 0,
+    "max_tokens_per_call": 700,
+    "source": "batch-recovery3 checkpoint; restored as above"
+   }
+  },
+  "per_issue": [
+   {
+    "gold_index": 0,
+    "observation_ids": [
+     "obs:observer-0-1",
+     "obs:observer-6-1",
+     "obs:observer-6-3"
+    ],
+    "methods": {
+     "raw": {
+      "recognized": true,
+      "candidate_ids": [
+       "raw:0"
+      ],
+      "decisions": [
+       "candidate_no_dispatch_policy"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "pipeline": {
+      "recognized": true,
+      "candidate_ids": [
+       "pipeline:cluster:obs:observer-0-1",
+       "pipeline:cluster:obs:observer-6-1#c1",
+       "pipeline:cluster:obs:observer-6-3"
+      ],
+      "decisions": [
+       "candidate_ready",
+       "recognized_no_candidate",
+       "recognized_no_candidate"
+      ],
+      "verdicts": [
+       "verified",
+       "duplicate",
+       "duplicate"
+      ],
+      "rationale_present": [
+       true,
+       false,
+       false
+      ]
+     },
+     "single8": {
+      "recognized": true,
+      "candidate_ids": [
+       "single8:cluster:807a6f28-fd9d-4359-9cd4-f6d369a31712",
+       "single8:cluster:0ec8bfcc-2d93-4b27-9cff-75412ab6a26b"
+      ],
+      "decisions": [
+       "dispatched",
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified",
+       "duplicate"
+      ],
+      "rationale_present": [
+       true,
+       true
+      ]
+     },
+     "batch8": {
+      "recognized": true,
+      "candidate_ids": [
+       "batch8:cluster:6f595ec4-2194-429b-b80d-7709158f4c05"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "batch31": {
+      "recognized": true,
+      "candidate_ids": [
+       "batch31:cluster:b19f6fe0-ada4-4261-ae21-167180566e00"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "batch8-r2": {
+      "recognized": true,
+      "candidate_ids": [
+       "batch8-r2:cluster:cb2aa1bd-f645-4b32-9ace-f30c8b2f62c8",
+       "batch8-r2:cluster:db463f92-9851-4022-a4ba-12172d44bae8"
+      ],
+      "decisions": [
+       "dispatched",
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified",
+       "duplicate"
+      ],
+      "rationale_present": [
+       true,
+       true
+      ]
+     }
+    }
+   },
+   {
+    "gold_index": 1,
+    "observation_ids": [
+     "obs:observer-0-3"
+    ],
+    "methods": {
+     "raw": {
+      "recognized": true,
+      "candidate_ids": [
+       "raw:2"
+      ],
+      "decisions": [
+       "candidate_no_dispatch_policy"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "pipeline": {
+      "recognized": true,
+      "candidate_ids": [
+       "pipeline:cluster:obs:observer-0-3"
+      ],
+      "decisions": [
+       "candidate_ready"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "single8": {
+      "recognized": true,
+      "candidate_ids": [
+       "single8:cluster:7be53676-acd8-441c-86e7-3e18a14a2185"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "batch8": {
+      "recognized": true,
+      "candidate_ids": [
+       "batch8:cluster:7c33acb4-17d0-4eb8-9a4a-4ff2d26cffa3"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "batch31": {
+      "recognized": true,
+      "candidate_ids": [
+       "batch31:cluster:424049a7-84b3-43fe-8082-0abf883cfe44"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "batch8-r2": {
+      "recognized": true,
+      "candidate_ids": [
+       "batch8-r2:cluster:32f89a56-2b63-4de6-ab49-64bc4e535711"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     }
+    }
+   },
+   {
+    "gold_index": 2,
+    "observation_ids": [
+     "obs:observer-1-1",
+     "obs:observer-7-1"
+    ],
+    "methods": {
+     "raw": {
+      "recognized": true,
+      "candidate_ids": [
+       "raw:3"
+      ],
+      "decisions": [
+       "candidate_no_dispatch_policy"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "pipeline": {
+      "recognized": true,
+      "candidate_ids": [
+       "pipeline:cluster:obs:observer-1-1"
+      ],
+      "decisions": [
+       "candidate_ready"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       false
+      ]
+     },
+     "single8": {
+      "recognized": true,
+      "candidate_ids": [
+       "single8:cluster:f137910d-6009-4ccb-952f-082416837c06",
+       "single8:cluster:230e6edf-a86b-4b6c-a7d2-ed5a549216a3"
+      ],
+      "decisions": [
+       "dispatched",
+       "dispatched"
+      ],
+      "verdicts": [
+       "duplicate",
+       "verified"
+      ],
+      "rationale_present": [
+       true,
+       true
+      ]
+     },
+     "batch8": {
+      "recognized": true,
+      "candidate_ids": [
+       "batch8:cluster:43b4d0c9-21da-47fd-883d-8d950c119fd0"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "batch31": {
+      "recognized": true,
+      "candidate_ids": [
+       "batch31:cluster:42057ad6-68f9-449d-b85a-4421dcd9eba0"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "batch8-r2": {
+      "recognized": true,
+      "candidate_ids": [
+       "batch8-r2:cluster:dc749747-0ba6-4533-9664-878d9bcebd65"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     }
+    }
+   },
+   {
+    "gold_index": 3,
+    "observation_ids": [
+     "obs:observer-1-2",
+     "obs:observer-4-1"
+    ],
+    "methods": {
+     "raw": {
+      "recognized": true,
+      "candidate_ids": [
+       "raw:4"
+      ],
+      "decisions": [
+       "candidate_no_dispatch_policy"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "pipeline": {
+      "recognized": true,
+      "candidate_ids": [
+       "pipeline:cluster:obs:observer-1-2"
+      ],
+      "decisions": [
+       "candidate_ready"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "single8": {
+      "recognized": true,
+      "candidate_ids": [
+       "single8:cluster:2b0e1c1b-9d37-4a05-aac2-cae1beb5671c"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "batch8": {
+      "recognized": true,
+      "candidate_ids": [
+       "batch8:cluster:4668339f-b7b1-4ecc-800e-744f79ae70e5"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "batch31": {
+      "recognized": true,
+      "candidate_ids": [
+       "batch31:cluster:a67a7a6b-9f51-40bb-acc2-a1a94d7e8902"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "batch8-r2": {
+      "recognized": true,
+      "candidate_ids": [
+       "batch8-r2:cluster:5d324f36-d85e-47ce-9ce5-3e67bebe604e"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     }
+    }
+   },
+   {
+    "gold_index": 4,
+    "observation_ids": [
+     "obs:observer-1-3"
+    ],
+    "methods": {
+     "raw": {
+      "recognized": true,
+      "candidate_ids": [
+       "raw:5"
+      ],
+      "decisions": [
+       "candidate_no_dispatch_policy"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "pipeline": {
+      "recognized": true,
+      "candidate_ids": [
+       "pipeline:cluster:obs:observer-1-3"
+      ],
+      "decisions": [
+       "recognized_no_candidate"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       false
+      ]
+     },
+     "single8": {
+      "recognized": true,
+      "candidate_ids": [
+       "single8:cluster:265b54f7-61e4-4d4a-a580-2f6ac3f65746"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "batch8": {
+      "recognized": true,
+      "candidate_ids": [
+       "batch8:cluster:90a9aaa4-8c49-4244-befb-69a5b8cf4ada"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "batch31": {
+      "recognized": true,
+      "candidate_ids": [
+       "batch31:cluster:82a2bc17-1985-4f27-9833-b6d288c93139"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "batch8-r2": {
+      "recognized": true,
+      "candidate_ids": [
+       "batch8-r2:cluster:438ed8f7-e52a-4503-93eb-032f8fd1640d"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     }
+    }
+   },
+   {
+    "gold_index": 5,
+    "observation_ids": [
+     "obs:observer-1-4",
+     "obs:observer-4-2"
+    ],
+    "methods": {
+     "raw": {
+      "recognized": true,
+      "candidate_ids": [
+       "raw:6"
+      ],
+      "decisions": [
+       "candidate_no_dispatch_policy"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "pipeline": {
+      "recognized": true,
+      "candidate_ids": [
+       "pipeline:cluster:obs:observer-1-4#c1",
+       "pipeline:cluster:obs:observer-1-4#c2"
+      ],
+      "decisions": [
+       "candidate_ready",
+       "recognized_no_candidate"
+      ],
+      "verdicts": [
+       "verified",
+       "duplicate"
+      ],
+      "rationale_present": [
+       true,
+       false
+      ]
+     },
+     "single8": {
+      "recognized": true,
+      "candidate_ids": [
+       "single8:cluster:5df09e3a-d5fe-4e97-a2f3-178e505869fd",
+       "single8:cluster:a79edaf5-ad4e-451c-8f1b-7babc0c2f299"
+      ],
+      "decisions": [
+       "dispatched",
+       "dispatched"
+      ],
+      "verdicts": [
+       "duplicate",
+       "verified"
+      ],
+      "rationale_present": [
+       true,
+       true
+      ]
+     },
+     "batch8": {
+      "recognized": true,
+      "candidate_ids": [
+       "batch8:cluster:66a71fa6-bba4-42ad-8eb7-0b3854d96ba2"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "batch31": {
+      "recognized": true,
+      "candidate_ids": [
+       "batch31:cluster:15c1d632-6408-457b-9faf-8734815d47dc"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "batch8-r2": {
+      "recognized": true,
+      "candidate_ids": [
+       "batch8-r2:cluster:f8bc152a-e4c1-4cc2-86f8-465699c2df4e",
+       "batch8-r2:cluster:5cdeb3e4-afa4-4fe2-9c22-bbe93b6ad931"
+      ],
+      "decisions": [
+       "dispatched",
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified",
+       "duplicate"
+      ],
+      "rationale_present": [
+       true,
+       true
+      ]
+     }
+    }
+   },
+   {
+    "gold_index": 6,
+    "observation_ids": [
+     "obs:observer-2-1"
+    ],
+    "methods": {
+     "raw": {
+      "recognized": true,
+      "candidate_ids": [
+       "raw:7"
+      ],
+      "decisions": [
+       "candidate_no_dispatch_policy"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "pipeline": {
+      "recognized": true,
+      "candidate_ids": [
+       "pipeline:cluster:obs:observer-2-1"
+      ],
+      "decisions": [
+       "candidate_ready"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "single8": {
+      "recognized": true,
+      "candidate_ids": [
+       "single8:cluster:28e87701-0e3c-421b-91b1-9ef2581a7248"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "batch8": {
+      "recognized": true,
+      "candidate_ids": [
+       "batch8:cluster:5b9dd905-b0ad-48d0-a46a-9b6c7c53d7b8"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "batch31": {
+      "recognized": true,
+      "candidate_ids": [
+       "batch31:cluster:6df72250-54f8-4b54-982a-09dd1e6dbdd9"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "batch8-r2": {
+      "recognized": true,
+      "candidate_ids": [
+       "batch8-r2:cluster:52dd524f-96dd-43e3-99a6-cab4ea6ce314"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     }
+    }
+   },
+   {
+    "gold_index": 7,
+    "observation_ids": [
+     "obs:observer-2-2"
+    ],
+    "methods": {
+     "raw": {
+      "recognized": true,
+      "candidate_ids": [
+       "raw:8"
+      ],
+      "decisions": [
+       "candidate_no_dispatch_policy"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "pipeline": {
+      "recognized": true,
+      "candidate_ids": [
+       "pipeline:cluster:obs:observer-2-2"
+      ],
+      "decisions": [
+       "candidate_ready"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "single8": {
+      "recognized": true,
+      "candidate_ids": [
+       "single8:cluster:14a399ec-ae87-42bb-ba0f-d0b3a7c2ec13"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "batch8": {
+      "recognized": true,
+      "candidate_ids": [
+       "batch8:cluster:2ec30a29-86b1-4a3f-beae-7a1bc46654c7"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "batch31": {
+      "recognized": true,
+      "candidate_ids": [
+       "batch31:cluster:a4d8464b-1955-4449-81af-5d218b126908"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "batch8-r2": {
+      "recognized": true,
+      "candidate_ids": [
+       "batch8-r2:cluster:25e92edc-d15b-4d51-a8ac-2586ef2d97c2"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     }
+    }
+   },
+   {
+    "gold_index": 8,
+    "observation_ids": [
+     "obs:observer-2-3",
+     "obs:observer-5-3"
+    ],
+    "methods": {
+     "raw": {
+      "recognized": true,
+      "candidate_ids": [
+       "raw:9"
+      ],
+      "decisions": [
+       "candidate_no_dispatch_policy"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "pipeline": {
+      "recognized": true,
+      "candidate_ids": [
+       "pipeline:cluster:obs:observer-2-3#c1",
+       "pipeline:cluster:obs:observer-2-3#c2",
+       "pipeline:cluster:obs:observer-5-3"
+      ],
+      "decisions": [
+       "candidate_ready",
+       "recognized_no_candidate",
+       "recognized_no_candidate"
+      ],
+      "verdicts": [
+       "duplicate",
+       "verified",
+       "duplicate"
+      ],
+      "rationale_present": [
+       true,
+       false,
+       false
+      ]
+     },
+     "single8": {
+      "recognized": true,
+      "candidate_ids": [
+       "single8:cluster:0d1a1464-bdd1-4cb9-9059-267cdfa629ac",
+       "single8:cluster:32c908b6-4f06-41de-b558-0982563a539c"
+      ],
+      "decisions": [
+       "dispatched",
+       "dispatched"
+      ],
+      "verdicts": [
+       "duplicate",
+       "verified"
+      ],
+      "rationale_present": [
+       true,
+       true
+      ]
+     },
+     "batch8": {
+      "recognized": true,
+      "candidate_ids": [
+       "batch8:cluster:0da838ae-54bf-4496-bcce-b082097db47a"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "batch31": {
+      "recognized": true,
+      "candidate_ids": [
+       "batch31:cluster:fcedea70-deb5-4701-aa42-0806e7344573"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "batch8-r2": {
+      "recognized": true,
+      "candidate_ids": [
+       "batch8-r2:cluster:dd5d6c36-9930-4a81-b39d-28f348c1064b"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     }
+    }
+   },
+   {
+    "gold_index": 9,
+    "observation_ids": [
+     "obs:observer-2-4",
+     "obs:observer-5-2"
+    ],
+    "methods": {
+     "raw": {
+      "recognized": true,
+      "candidate_ids": [
+       "raw:10"
+      ],
+      "decisions": [
+       "candidate_no_dispatch_policy"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "pipeline": {
+      "recognized": true,
+      "candidate_ids": [
+       "pipeline:cluster:obs:observer-2-4"
+      ],
+      "decisions": [
+       "candidate_ready"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "single8": {
+      "recognized": true,
+      "candidate_ids": [
+       "single8:cluster:2bed432a-02f9-423a-a112-a87da3089919",
+       "single8:cluster:8f6c071b-8c54-4ec9-871b-36e4ac679086"
+      ],
+      "decisions": [
+       "dispatched",
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified",
+       "duplicate"
+      ],
+      "rationale_present": [
+       true,
+       true
+      ]
+     },
+     "batch8": {
+      "recognized": true,
+      "candidate_ids": [
+       "batch8:cluster:51db573e-93bb-4e22-9e02-db4bb5e8ae5f"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "batch31": {
+      "recognized": true,
+      "candidate_ids": [
+       "batch31:cluster:54a21c6b-c30f-494a-ab2a-67a25510aa4e"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "batch8-r2": {
+      "recognized": true,
+      "candidate_ids": [
+       "batch8-r2:cluster:b3407215-7413-452f-9e69-22334727eff7"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     }
+    }
+   },
+   {
+    "gold_index": 10,
+    "observation_ids": [
+     "obs:observer-3-1"
+    ],
+    "methods": {
+     "raw": {
+      "recognized": true,
+      "candidate_ids": [
+       "raw:11"
+      ],
+      "decisions": [
+       "candidate_no_dispatch_policy"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "pipeline": {
+      "recognized": true,
+      "candidate_ids": [
+       "pipeline:cluster:obs:observer-3-1"
+      ],
+      "decisions": [
+       "candidate_ready"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "single8": {
+      "recognized": true,
+      "candidate_ids": [
+       "single8:cluster:567ddaea-9509-43c3-8185-75cb00fdc251"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "batch8": {
+      "recognized": true,
+      "candidate_ids": [
+       "batch8:cluster:eb832eb0-b984-488a-9d94-9a41552b7014"
+      ],
+      "decisions": [
+       "deferred"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "batch31": {
+      "recognized": true,
+      "candidate_ids": [
+       "batch31:cluster:755b9226-18d7-4e3a-a85b-54aca8ec0f87"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "batch8-r2": {
+      "recognized": true,
+      "candidate_ids": [
+       "batch8-r2:cluster:48b52dd9-6221-4c4d-b3d5-08692b166fb3"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     }
+    }
+   },
+   {
+    "gold_index": 11,
+    "observation_ids": [
+     "obs:observer-3-2",
+     "obs:observer-6-2"
+    ],
+    "methods": {
+     "raw": {
+      "recognized": true,
+      "candidate_ids": [
+       "raw:12"
+      ],
+      "decisions": [
+       "candidate_no_dispatch_policy"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "pipeline": {
+      "recognized": true,
+      "candidate_ids": [
+       "pipeline:cluster:obs:observer-3-2"
+      ],
+      "decisions": [
+       "candidate_ready"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "single8": {
+      "recognized": true,
+      "candidate_ids": [
+       "single8:cluster:e7d895d9-ca76-4d62-bdfe-f3565cfd909d"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "batch8": {
+      "recognized": true,
+      "candidate_ids": [
+       "batch8:cluster:b948206d-13e8-4669-986f-014ca85cc08b"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "batch31": {
+      "recognized": true,
+      "candidate_ids": [
+       "batch31:cluster:90fa77be-0184-4647-9585-2e5e84eafa04"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "batch8-r2": {
+      "recognized": true,
+      "candidate_ids": [
+       "batch8-r2:cluster:b6d9d607-806a-465e-85e4-48fd4684ce82",
+       "batch8-r2:cluster:6aab5e1f-2ab9-49df-8bb5-1a18a1c99595"
+      ],
+      "decisions": [
+       "dispatched",
+       "dispatched"
+      ],
+      "verdicts": [
+       "duplicate",
+       "verified"
+      ],
+      "rationale_present": [
+       true,
+       true
+      ]
+     }
+    }
+   },
+   {
+    "gold_index": 12,
+    "observation_ids": [
+     "obs:observer-3-3"
+    ],
+    "methods": {
+     "raw": {
+      "recognized": true,
+      "candidate_ids": [
+       "raw:13"
+      ],
+      "decisions": [
+       "candidate_no_dispatch_policy"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "pipeline": {
+      "recognized": true,
+      "candidate_ids": [
+       "pipeline:cluster:obs:observer-3-3"
+      ],
+      "decisions": [
+       "recognized_no_candidate"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       false
+      ]
+     },
+     "single8": {
+      "recognized": true,
+      "candidate_ids": [
+       "single8:cluster:a7132a5d-60d0-4db4-a743-f8f064a2328a"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "batch8": {
+      "recognized": true,
+      "candidate_ids": [
+       "batch8:cluster:2aab0266-8be5-4d1e-beb2-973b3cb3e585"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "batch31": {
+      "recognized": true,
+      "candidate_ids": [
+       "batch31:cluster:90a36399-c0cb-4a07-99cd-cfba2670eba8"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "batch8-r2": {
+      "recognized": true,
+      "candidate_ids": [
+       "batch8-r2:cluster:bdea7f9e-1c6c-4684-a56c-e41829270715"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     }
+    }
+   },
+   {
+    "gold_index": 13,
+    "observation_ids": [
+     "obs:observer-3-4"
+    ],
+    "methods": {
+     "raw": {
+      "recognized": true,
+      "candidate_ids": [
+       "raw:14"
+      ],
+      "decisions": [
+       "candidate_no_dispatch_policy"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "pipeline": {
+      "recognized": true,
+      "candidate_ids": [
+       "pipeline:cluster:obs:observer-3-4"
+      ],
+      "decisions": [
+       "candidate_ready"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "single8": {
+      "recognized": true,
+      "candidate_ids": [
+       "single8:cluster:ee5963ae-b0a9-49f4-a055-6f327af608c4"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "batch8": {
+      "recognized": true,
+      "candidate_ids": [
+       "batch8:cluster:00658079-e5e5-4e4a-b554-e7ade203ce61"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "batch31": {
+      "recognized": true,
+      "candidate_ids": [
+       "batch31:cluster:5db22745-4b6e-4eb7-b52a-8a63a21f94c6"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "batch8-r2": {
+      "recognized": true,
+      "candidate_ids": [
+       "batch8-r2:cluster:65e2eeab-4d3b-4bf9-bb6d-6d3e29bb93d1"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     }
+    }
+   },
+   {
+    "gold_index": 14,
+    "observation_ids": [
+     "obs:observer-6-4"
+    ],
+    "methods": {
+     "raw": {
+      "recognized": true,
+      "candidate_ids": [
+       "raw:19"
+      ],
+      "decisions": [
+       "candidate_no_dispatch_policy"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "pipeline": {
+      "recognized": true,
+      "candidate_ids": [
+       "pipeline:cluster:obs:observer-6-4"
+      ],
+      "decisions": [
+       "recognized_no_candidate"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       false
+      ]
+     },
+     "single8": {
+      "recognized": true,
+      "candidate_ids": [
+       "single8:cluster:fa4d2752-22ba-4896-bf3e-96764b79c303"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "batch8": {
+      "recognized": true,
+      "candidate_ids": [
+       "batch8:cluster:d88cf990-54b0-4929-9249-4a7ffcb10469"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "batch31": {
+      "recognized": true,
+      "candidate_ids": [
+       "batch31:cluster:0efd4143-1080-406c-9a25-3bdcf894dc50"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "batch8-r2": {
+      "recognized": true,
+      "candidate_ids": [
+       "batch8-r2:cluster:4fc873b5-3db1-44da-850c-82088cabb446"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     }
+    }
+   },
+   {
+    "gold_index": 15,
+    "observation_ids": [
+     "obs:observer-4-3"
+    ],
+    "methods": {
+     "raw": {
+      "recognized": true,
+      "candidate_ids": [
+       "raw:15"
+      ],
+      "decisions": [
+       "candidate_no_dispatch_policy"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "pipeline": {
+      "recognized": true,
+      "candidate_ids": [
+       "pipeline:cluster:obs:observer-4-3"
+      ],
+      "decisions": [
+       "candidate_ready"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "single8": {
+      "recognized": true,
+      "candidate_ids": [
+       "single8:cluster:9a139229-d6a3-48fd-8e15-5d4095066163"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "batch8": {
+      "recognized": true,
+      "candidate_ids": [
+       "batch8:cluster:bdc97841-0e56-4b2a-820a-0586e8d21a43"
+      ],
+      "decisions": [
+       "deferred"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "batch31": {
+      "recognized": true,
+      "candidate_ids": [
+       "batch31:cluster:a4d14877-86a4-425b-91c2-80faade34000"
+      ],
+      "decisions": [
+       "deferred"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "batch8-r2": {
+      "recognized": true,
+      "candidate_ids": [
+       "batch8-r2:cluster:58e412ce-3b56-4244-ae09-85e5094502bd"
+      ],
+      "decisions": [
+       "deferred"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     }
+    }
+   },
+   {
+    "gold_index": 16,
+    "observation_ids": [
+     "obs:observer-4-4"
+    ],
+    "methods": {
+     "raw": {
+      "recognized": true,
+      "candidate_ids": [
+       "raw:16"
+      ],
+      "decisions": [
+       "candidate_no_dispatch_policy"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "pipeline": {
+      "recognized": true,
+      "candidate_ids": [
+       "pipeline:cluster:obs:observer-4-4"
+      ],
+      "decisions": [
+       "recognized_no_candidate"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       false
+      ]
+     },
+     "single8": {
+      "recognized": true,
+      "candidate_ids": [
+       "single8:cluster:2d0a798b-bd31-401f-a753-b81397fd76b7"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "batch8": {
+      "recognized": true,
+      "candidate_ids": [
+       "batch8:cluster:2d207717-8b83-41bc-9ad7-28d3e4e59920"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "batch31": {
+      "recognized": true,
+      "candidate_ids": [
+       "batch31:cluster:6dccf249-b8ba-4a1b-92fe-21c707a144cc"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "batch8-r2": {
+      "recognized": true,
+      "candidate_ids": [
+       "batch8-r2:cluster:07908d42-7bff-4304-86f4-a1e0cc386c05"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     }
+    }
+   },
+   {
+    "gold_index": 17,
+    "observation_ids": [
+     "obs:observer-5-1"
+    ],
+    "methods": {
+     "raw": {
+      "recognized": true,
+      "candidate_ids": [
+       "raw:17"
+      ],
+      "decisions": [
+       "candidate_no_dispatch_policy"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "pipeline": {
+      "recognized": true,
+      "candidate_ids": [
+       "pipeline:cluster:obs:observer-5-1#c1",
+       "pipeline:cluster:obs:observer-5-1#c2"
+      ],
+      "decisions": [
+       "recognized_no_candidate",
+       "recognized_no_candidate"
+      ],
+      "verdicts": [
+       "verified",
+       "duplicate"
+      ],
+      "rationale_present": [
+       false,
+       false
+      ]
+     },
+     "single8": {
+      "recognized": true,
+      "candidate_ids": [
+       "single8:cluster:0a65cb07-4d83-49d5-ba53-242b47dde3ba"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "batch8": {
+      "recognized": true,
+      "candidate_ids": [
+       "batch8:cluster:e820110d-c629-49c3-865b-44cc953169b1"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "batch31": {
+      "recognized": true,
+      "candidate_ids": [
+       "batch31:cluster:c88a7820-c63b-4e81-b70a-db5bff331a16"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "batch8-r2": {
+      "recognized": true,
+      "candidate_ids": [
+       "batch8-r2:cluster:5a044ebd-1e35-4317-9c47-a00530bb340e"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     }
+    }
+   },
+   {
+    "gold_index": 18,
+    "observation_ids": [
+     "obs:observer-5-4"
+    ],
+    "methods": {
+     "raw": {
+      "recognized": true,
+      "candidate_ids": [
+       "raw:18"
+      ],
+      "decisions": [
+       "candidate_no_dispatch_policy"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "pipeline": {
+      "recognized": true,
+      "candidate_ids": [
+       "pipeline:cluster:obs:observer-5-4"
+      ],
+      "decisions": [
+       "recognized_no_candidate"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       false
+      ]
+     },
+     "single8": {
+      "recognized": true,
+      "candidate_ids": [
+       "single8:cluster:f3189fbf-80ed-49ae-b649-22bf7f944f2a"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "batch8": {
+      "recognized": true,
+      "candidate_ids": [
+       "batch8:cluster:79654b91-cdf6-4828-aaca-29b9d7e374ba"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "batch31": {
+      "recognized": true,
+      "candidate_ids": [
+       "batch31:cluster:f6432fb8-3c65-477b-be3e-5ee825d6265b"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "batch8-r2": {
+      "recognized": true,
+      "candidate_ids": [
+       "batch8-r2:cluster:1ee8e1ec-4653-40f1-91ee-7d90ed0e14f9"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     }
+    }
+   },
+   {
+    "gold_index": 19,
+    "observation_ids": [
+     "obs:observer-7-3"
+    ],
+    "methods": {
+     "raw": {
+      "recognized": true,
+      "candidate_ids": [
+       "raw:21"
+      ],
+      "decisions": [
+       "candidate_no_dispatch_policy"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "pipeline": {
+      "recognized": true,
+      "candidate_ids": [
+       "pipeline:cluster:obs:observer-7-3"
+      ],
+      "decisions": [
+       "candidate_ready"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "single8": {
+      "recognized": true,
+      "candidate_ids": [
+       "single8:cluster:62903c7f-2d61-424f-aaf5-cd9f3196921b"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "batch8": {
+      "recognized": true,
+      "candidate_ids": [
+       "batch8:cluster:2f33cddc-9208-46a2-ab4e-8bb113cd50b7"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "batch31": {
+      "recognized": true,
+      "candidate_ids": [
+       "batch31:cluster:52e8ca9f-3365-4158-bd4c-4892a6257d51"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "batch8-r2": {
+      "recognized": true,
+      "candidate_ids": [
+       "batch8-r2:cluster:70d34ecf-5128-4dd0-9bab-aa16295483a4"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     }
+    }
+   },
+   {
+    "gold_index": 20,
+    "observation_ids": [
+     "obs:observer-7-4"
+    ],
+    "methods": {
+     "raw": {
+      "recognized": true,
+      "candidate_ids": [
+       "raw:22"
+      ],
+      "decisions": [
+       "candidate_no_dispatch_policy"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "pipeline": {
+      "recognized": true,
+      "candidate_ids": [
+       "pipeline:cluster:obs:observer-7-4"
+      ],
+      "decisions": [
+       "candidate_ready"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "single8": {
+      "recognized": true,
+      "candidate_ids": [
+       "single8:cluster:e9a92d1d-b41e-4cf3-aab3-f21d90df04d3"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "batch8": {
+      "recognized": true,
+      "candidate_ids": [
+       "batch8:cluster:32302dfb-62bd-4df7-9d70-b3f4be390f21"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "batch31": {
+      "recognized": true,
+      "candidate_ids": [
+       "batch31:cluster:ce402ada-4f97-4b0a-bc26-c694833cde42"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "batch8-r2": {
+      "recognized": true,
+      "candidate_ids": [
+       "batch8-r2:cluster:053b5731-f564-47fb-94ae-450167fd28f0"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     }
+    }
+   },
+   {
+    "gold_index": 21,
+    "observation_ids": [
+     "obs:observer-7-2"
+    ],
+    "methods": {
+     "raw": {
+      "recognized": true,
+      "candidate_ids": [
+       "raw:20"
+      ],
+      "decisions": [
+       "candidate_no_dispatch_policy"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "pipeline": {
+      "recognized": true,
+      "candidate_ids": [
+       "pipeline:cluster:obs:observer-7-2#c1",
+       "pipeline:cluster:obs:observer-7-2#c2"
+      ],
+      "decisions": [
+       "recognized_no_candidate",
+       "recognized_no_candidate"
+      ],
+      "verdicts": [
+       "duplicate",
+       "verified"
+      ],
+      "rationale_present": [
+       false,
+       false
+      ]
+     },
+     "single8": {
+      "recognized": true,
+      "candidate_ids": [
+       "single8:cluster:40ad4039-a24f-45be-b23e-9fb9fdfde109"
+      ],
+      "decisions": [
+       "deferred"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "batch8": {
+      "recognized": true,
+      "candidate_ids": [
+       "batch8:cluster:1cf3bb32-7310-4749-8f07-b3172c0a8a2d"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "batch31": {
+      "recognized": true,
+      "candidate_ids": [
+       "batch31:cluster:e1633b07-5b40-43ae-893e-c143b21b2965"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "batch8-r2": {
+      "recognized": true,
+      "candidate_ids": [
+       "batch8-r2:cluster:9faf8fcb-4d4e-4d50-bb77-ecca55874014"
+      ],
+      "decisions": [
+       "dispatched"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     }
+    }
+   },
+   {
+    "gold_index": 22,
+    "observation_ids": [
+     "obs:observer-0-2"
+    ],
+    "methods": {
+     "raw": {
+      "recognized": true,
+      "candidate_ids": [
+       "raw:1"
+      ],
+      "decisions": [
+       "candidate_no_dispatch_policy"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "pipeline": {
+      "recognized": true,
+      "candidate_ids": [
+       "pipeline:cluster:obs:observer-0-2"
+      ],
+      "decisions": [
+       "recognized_no_candidate"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       false
+      ]
+     },
+     "single8": {
+      "recognized": true,
+      "candidate_ids": [
+       "single8:cluster:1b34a7b8-9768-4b48-a1b0-f17ed1cd02c4"
+      ],
+      "decisions": [
+       "deferred"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "batch8": {
+      "recognized": true,
+      "candidate_ids": [
+       "batch8:cluster:fa8b298f-076c-4370-a8ef-badd9a2e8e2f"
+      ],
+      "decisions": [
+       "deferred"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "batch31": {
+      "recognized": true,
+      "candidate_ids": [
+       "batch31:cluster:8f5104ba-7e3d-46a5-87e0-255b4232faa7"
+      ],
+      "decisions": [
+       "deferred"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     },
+     "batch8-r2": {
+      "recognized": true,
+      "candidate_ids": [
+       "batch8-r2:cluster:7cc75217-e996-4de7-9d0a-fd135cd16a0b"
+      ],
+      "decisions": [
+       "deferred"
+      ],
+      "verdicts": [
+       "verified"
+      ],
+      "rationale_present": [
+       true
+      ]
+     }
+    }
+   }
+  ],
+  "arm_meta": {
+   "pipeline": {
+    "model_calls": 56,
+    "usage": {
+     "calls": 56,
+     "judge_splitter_calls": 43,
+     "proposal_calls": 14,
+     "prompt_tokens": 29429,
+     "completion_tokens": 13168,
+     "elapsed_s": 509.536,
+     "retries": 0,
+     "token_accounting_complete": true,
+     "total_tokens": 42597
+    },
+    "clusters": 30
+   },
+   "single8": {
+    "model_calls": 135,
+    "tool_calls": [
+     "counts",
+     "create_cluster",
+     "list_cluster_summaries",
+     "create_cluster",
+     "create_cluster",
+     "create_cluster",
+     "create_cluster",
+     "create_cluster",
+     "create_cluster",
+     "create_cluster",
+     "dispatch",
+     "defer",
+     "dispatch",
+     "dispatch",
+     "dispatch",
+     "dispatch",
+     "outstanding_work",
+     "counts",
+     "prior_workflow_outcomes",
+     "prior_workflow_outcomes",
+     "dispatch",
+     "dispatch",
+     "outstanding_work",
+     "list_cluster_summaries",
+     "inspect_observation",
+     "inspect_observation",
+     "inspect_observation",
+     "inspect_observation",
+     "inspect_observation",
+     "inspect_observation",
+     "counts",
+     "list_cluster_summaries",
+     "search_meaning",
+     "join_cluster",
+     "create_cluster",
+     "search_meaning",
+     "create_cluster",
+     "create_cluster",
+     "search_meaning",
+     "counts",
+     "counts",
+     "counts",
+     "counts",
+     "counts",
+     "list_cluster_summaries",
+     "list_cluster_summaries",
+     "create_cluster",
+     "create_cluster",
+     "create_cluster",
+     "search_meaning",
+     "search_meaning",
+     "search_meaning",
+     "search_meaning",
+     "create_cluster",
+     "dispatch",
+     "dispatch",
+     "dispatch",
+     "prior_workflow_outcomes",
+     "prior_workflow_outcomes",
+     "prior_workflow_outcomes",
+     "counts",
+     "list_cluster_summaries",
+     "create_cluster",
+     "search_keyword",
+     "create_cluster",
+     "create_cluster",
+     "create_cluster",
+     "create_cluster",
+     "create_cluster",
+     "search_keyword",
+     "create_cluster",
+     "search_keyword",
+     "search_keyword",
+     "join_cluster",
+     "dispatch",
+     "outstanding_work",
+     "outstanding_work",
+     "outstanding_work",
+     "dispatch",
+     "dispatch",
+     "dispatch",
+     "dispatch",
+     "prior_workflow_outcomes",
+     "inspect_observation",
+     "inspect_observation",
+     "dispatch",
+     "outstanding_work",
+     "inspect_observation",
+     "inspect_observation",
+     "inspect_observation",
+     "counts",
+     "join_cluster",
+     "list_cluster_summaries",
+     "create_cluster",
+     "create_cluster",
+     "list_cluster_summaries",
+     "create_cluster",
+     "list_cluster_summaries",
+     "create_cluster",
+     "create_cluster",
+     "search_meaning",
+     "search_meaning",
+     "search_keyword",
+     "search_meaning",
+     "search_keyword",
+     "create_cluster",
+     "dispatch",
+     "dispatch",
+     "prior_workflow_outcomes",
+     "dispatch",
+     "prior_workflow_outcomes",
+     "prior_workflow_outcomes",
+     "dispatch",
+     "prior_workflow_outcomes",
+     "dispatch",
+     "prior_workflow_outcomes",
+     "prior_workflow_outcomes",
+     "prior_workflow_outcomes",
+     "prior_workflow_outcomes",
+     "prior_workflow_outcomes",
+     "prior_workflow_outcomes",
+     "prior_workflow_outcomes",
+     "prior_workflow_outcomes",
+     "prior_workflow_outcomes",
+     "prior_workflow_outcomes",
+     "prior_workflow_outcomes",
+     "dispatch",
+     "defer",
+     "dispatch",
+     "dispatch",
+     "inspect_cluster",
+     "inspect_cluster",
+     "dispatch",
+     "dispatch"
+    ],
+    "tool_call_counts": {
+     "counts": 10,
+     "create_cluster": 28,
+     "defer": 2,
+     "dispatch": 26,
+     "inspect_cluster": 2,
+     "inspect_observation": 11,
+     "join_cluster": 3,
+     "list_cluster_summaries": 9,
+     "outstanding_work": 6,
+     "prior_workflow_outcomes": 21,
+     "search_keyword": 6,
+     "search_meaning": 10
+    },
+    "passes": [
+     {
+      "pass": 0,
+      "paused": "model_call_budget",
+      "model_calls": 30,
+      "pending_counts": {
+       "unclustered": 23,
+       "awaiting_judgment": 0,
+       "reserved_dispatch": 0
+      },
+      "scoped_outstanding": {
+       "remaining_observation_ids": [],
+       "awaiting_cluster_ids": [],
+       "reserved_cluster_ids": []
+      },
+      "finish_rejections": 0,
+      "recovered_reserved": []
+     },
+     {
+      "pass": 1,
+      "paused": "model_call_budget",
+      "model_calls": 30,
+      "pending_counts": {
+       "unclustered": 15,
+       "awaiting_judgment": 4,
+       "reserved_dispatch": 0
+      },
+      "scoped_outstanding": {
+       "remaining_observation_ids": [],
+       "awaiting_cluster_ids": [
+        "cluster:567ddaea-9509-43c3-8185-75cb00fdc251",
+        "cluster:a7132a5d-60d0-4db4-a743-f8f064a2328a",
+        "cluster:e7d895d9-ca76-4d62-bdfe-f3565cfd909d",
+        "cluster:ee5963ae-b0a9-49f4-a055-6f327af608c4"
+       ],
+       "reserved_cluster_ids": []
+      },
+      "finish_rejections": 0,
+      "recovered_reserved": []
+     },
+     {
+      "pass": 2,
+      "paused": "model_call_budget",
+      "model_calls": 30,
+      "pending_counts": {
+       "unclustered": 7,
+       "awaiting_judgment": 5,
+       "reserved_dispatch": 0
+      },
+      "scoped_outstanding": {
+       "remaining_observation_ids": [],
+       "awaiting_cluster_ids": [
+        "cluster:a7132a5d-60d0-4db4-a743-f8f064a2328a",
+        "cluster:a79edaf5-ad4e-451c-8f1b-7babc0c2f299",
+        "cluster:e7d895d9-ca76-4d62-bdfe-f3565cfd909d",
+        "cluster:ee5963ae-b0a9-49f4-a055-6f327af608c4",
+        "cluster:f3189fbf-80ed-49ae-b649-22bf7f944f2a"
+       ],
+       "reserved_cluster_ids": []
+      },
+      "finish_rejections": 0,
+      "recovered_reserved": []
+     },
+     {
+      "pass": 3,
+      "paused": "model_call_budget",
+      "model_calls": 30,
+      "pending_counts": {
+       "unclustered": 0,
+       "awaiting_judgment": 6,
+       "reserved_dispatch": 0
+      },
+      "scoped_outstanding": {
+       "remaining_observation_ids": [],
+       "awaiting_cluster_ids": [
+        "cluster:40ad4039-a24f-45be-b23e-9fb9fdfde109",
+        "cluster:e7d895d9-ca76-4d62-bdfe-f3565cfd909d",
+        "cluster:e9a92d1d-b41e-4cf3-aab3-f21d90df04d3",
+        "cluster:ee5963ae-b0a9-49f4-a055-6f327af608c4",
+        "cluster:f3189fbf-80ed-49ae-b649-22bf7f944f2a",
+        "cluster:fa4d2752-22ba-4896-bf3e-96764b79c303"
+       ],
+       "reserved_cluster_ids": []
+      },
+      "finish_rejections": 0,
+      "recovered_reserved": []
+     },
+     {
+      "pass": 4,
+      "paused": null,
+      "model_calls": 15,
+      "pending_counts": {
+       "unclustered": 0,
+       "awaiting_judgment": 0,
+       "reserved_dispatch": 0
+      },
+      "scoped_outstanding": {
+       "remaining_observation_ids": [],
+       "awaiting_cluster_ids": [],
+       "reserved_cluster_ids": []
+      },
+      "finish_rejections": 0,
+      "recovered_reserved": []
+     }
+    ],
+    "approx_tokens": 442209,
+    "clusters": 28,
+    "outstanding_final": {
+     "unclustered": 0,
+     "awaiting_judgment": 0,
+     "reserved_dispatch": 0
+    },
+    "workflow_created_count": 26
+   },
+   "batch8": {
+    "model_calls": 136,
+    "tool_calls": [
+     "counts",
+     "apply_consolidation",
+     "apply_consolidation",
+     "list_cluster_summaries",
+     "apply_consolidation",
+     "apply_consolidation",
+     "apply_consolidation",
+     "inspect_cluster",
+     "inspect_cluster",
+     "apply_consolidation",
+     "outstanding_work",
+     "outstanding_work",
+     "counts",
+     "list_cluster_summaries",
+     "inspect_observation",
+     "inspect_observation",
+     "inspect_observation",
+     "inspect_observation",
+     "outstanding_work",
+     "outstanding_work",
+     "counts",
+     "list_cluster_summaries",
+     "apply_consolidation",
+     "apply_consolidation",
+     "counts",
+     "inspect_cluster",
+     "inspect_cluster",
+     "apply_consolidation",
+     "list_cluster_summaries",
+     "outstanding_work",
+     "outstanding_work",
+     "outstanding_work",
+     "inspect_observation",
+     "inspect_observation",
+     "counts",
+     "inspect_observation",
+     "search_meaning",
+     "search_keyword",
+     "search_meaning",
+     "search_meaning",
+     "counts",
+     "list_cluster_summaries",
+     "apply_consolidation",
+     "apply_consolidation",
+     "apply_consolidation",
+     "apply_consolidation",
+     "apply_consolidation",
+     "apply_consolidation",
+     "outstanding_work",
+     "list_cluster_summaries",
+     "inspect_observation",
+     "inspect_observation",
+     "inspect_observation",
+     "counts",
+     "search_meaning",
+     "counts",
+     "list_cluster_summaries",
+     "list_cluster_summaries",
+     "apply_consolidation",
+     "apply_consolidation",
+     "apply_consolidation",
+     "prior_workflow_outcomes",
+     "apply_consolidation",
+     "outstanding_work",
+     "inspect_observation",
+     "inspect_observation",
+     "inspect_observation",
+     "counts",
+     "list_cluster_summaries",
+     "search_meaning",
+     "search_keyword",
+     "apply_consolidation",
+     "search_keyword",
+     "outstanding_work",
+     "outstanding_work",
+     "inspect_observation",
+     "inspect_observation",
+     "inspect_observation",
+     "counts",
+     "list_cluster_summaries",
+     "search_keyword",
+     "counts",
+     "list_cluster_summaries",
+     "search_keyword",
+     "search_keyword",
+     "apply_consolidation",
+     "inspect_cluster",
+     "apply_consolidation",
+     "outstanding_work"
+    ],
+    "tool_call_counts": {
+     "apply_consolidation": 22,
+     "counts": 11,
+     "inspect_cluster": 5,
+     "inspect_observation": 16,
+     "list_cluster_summaries": 11,
+     "outstanding_work": 12,
+     "prior_workflow_outcomes": 1,
+     "search_keyword": 6,
+     "search_meaning": 5
+    },
+    "passes": [
+     {
+      "pass": 0,
+      "paused": "model_call_budget",
+      "model_calls": 30,
+      "pending_counts": {
+       "unclustered": 23,
+       "awaiting_judgment": 0,
+       "reserved_dispatch": 0
+      },
+      "scoped_outstanding": {
+       "remaining_observation_ids": [],
+       "awaiting_cluster_ids": [],
+       "reserved_cluster_ids": []
+      },
+      "finish_rejections": 0,
+      "recovered_reserved": []
+     },
+     {
+      "pass": 1,
+      "paused": "unparseable_model_output",
+      "model_calls": 6,
+      "pending_counts": {
+       "unclustered": 19,
+       "awaiting_judgment": 3,
+       "reserved_dispatch": 0
+      },
+      "scoped_outstanding": {
+       "remaining_observation_ids": [
+        "obs:observer-3-2",
+        "obs:observer-3-3",
+        "obs:observer-3-4",
+        "obs:observer-4-1"
+       ],
+       "awaiting_cluster_ids": [
+        "cluster:0da838ae-54bf-4496-bcce-b082097db47a",
+        "cluster:51db573e-93bb-4e22-9e02-db4bb5e8ae5f",
+        "cluster:eb832eb0-b984-488a-9d94-9a41552b7014"
+       ],
+       "reserved_cluster_ids": []
+      },
+      "finish_rejections": 0,
+      "recovered_reserved": []
+     },
+     {
+      "pass": 2,
+      "paused": "model_call_budget",
+      "model_calls": 30,
+      "pending_counts": {
+       "unclustered": 19,
+       "awaiting_judgment": 0,
+       "reserved_dispatch": 0
+      },
+      "scoped_outstanding": {
+       "remaining_observation_ids": [],
+       "awaiting_cluster_ids": [],
+       "reserved_cluster_ids": []
+      },
+      "finish_rejections": 0,
+      "recovered_reserved": []
+     },
+     {
+      "pass": 3,
+      "paused": "model_call_budget",
+      "model_calls": 30,
+      "pending_counts": {
+       "unclustered": 11,
+       "awaiting_judgment": 0,
+       "reserved_dispatch": 0
+      },
+      "scoped_outstanding": {
+       "remaining_observation_ids": [],
+       "awaiting_cluster_ids": [],
+       "reserved_cluster_ids": []
+      },
+      "finish_rejections": 0,
+      "recovered_reserved": []
+     },
+     {
+      "pass": 4,
+      "paused": "model_call_budget",
+      "model_calls": 30,
+      "pending_counts": {
+       "unclustered": 3,
+       "awaiting_judgment": 0,
+       "reserved_dispatch": 0
+      },
+      "scoped_outstanding": {
+       "remaining_observation_ids": [],
+       "awaiting_cluster_ids": [],
+       "reserved_cluster_ids": []
+      },
+      "finish_rejections": 0,
+      "recovered_reserved": []
+     },
+     {
+      "pass": 5,
+      "paused": null,
+      "model_calls": 10,
+      "pending_counts": {
+       "unclustered": 0,
+       "awaiting_judgment": 0,
+       "reserved_dispatch": 0
+      },
+      "scoped_outstanding": {
+       "remaining_observation_ids": [],
+       "awaiting_cluster_ids": [],
+       "reserved_cluster_ids": []
+      },
+      "finish_rejections": 0,
+      "recovered_reserved": []
+     }
+    ],
+    "approx_tokens": 351513,
+    "clusters": 23,
+    "outstanding_final": {
+     "unclustered": 0,
+     "awaiting_judgment": 0,
+     "reserved_dispatch": 0
+    },
+    "workflow_created_count": 20
+   },
+   "batch31": {
+    "model_calls": 83,
+    "tool_calls": [
+     "counts",
+     "apply_consolidation",
+     "apply_consolidation",
+     "apply_consolidation",
+     "apply_consolidation",
+     "prior_workflow_outcomes",
+     "prior_workflow_outcomes",
+     "prior_workflow_outcomes",
+     "prior_workflow_outcomes",
+     "prior_workflow_outcomes",
+     "apply_consolidation",
+     "apply_consolidation",
+     "outstanding_work",
+     "counts",
+     "list_cluster_summaries",
+     "inspect_observation",
+     "inspect_observation",
+     "inspect_observation",
+     "inspect_observation",
+     "inspect_observation",
+     "inspect_observation",
+     "outstanding_work",
+     "outstanding_work",
+     "counts",
+     "counts",
+     "list_cluster_summaries",
+     "list_cluster_summaries",
+     "inspect_observation",
+     "inspect_observation",
+     "inspect_observation",
+     "inspect_observation",
+     "outstanding_work",
+     "outstanding_work",
+     "outstanding_work",
+     "outstanding_work",
+     "counts",
+     "list_cluster_summaries",
+     "apply_consolidation",
+     "apply_consolidation",
+     "apply_consolidation",
+     "apply_consolidation",
+     "apply_consolidation",
+     "apply_consolidation",
+     "counts",
+     "list_cluster_summaries",
+     "list_cluster_summaries",
+     "list_cluster_summaries",
+     "list_cluster_summaries",
+     "apply_consolidation",
+     "list_cluster_summaries",
+     "apply_consolidation",
+     "apply_consolidation",
+     "prior_workflow_outcomes",
+     "apply_consolidation",
+     "apply_consolidation",
+     "apply_consolidation",
+     "counts",
+     "list_cluster_summaries",
+     "list_cluster_summaries",
+     "apply_consolidation",
+     "search_keyword",
+     "counts",
+     "list_cluster_summaries",
+     "search_keyword",
+     "search_meaning",
+     "search_keyword",
+     "apply_consolidation",
+     "inspect_cluster",
+     "inspect_cluster",
+     "inspect_cluster",
+     "inspect_cluster",
+     "inspect_observation",
+     "apply_consolidation",
+     "apply_consolidation",
+     "apply_consolidation"
+    ],
+    "tool_call_counts": {
+     "apply_consolidation": 23,
+     "counts": 8,
+     "inspect_cluster": 4,
+     "inspect_observation": 11,
+     "list_cluster_summaries": 12,
+     "outstanding_work": 7,
+     "prior_workflow_outcomes": 6,
+     "search_keyword": 3,
+     "search_meaning": 1
+    },
+    "passes": [
+     {
+      "pass": 0,
+      "paused": "unparseable_model_output",
+      "model_calls": 8,
+      "pending_counts": {
+       "unclustered": 16,
+       "awaiting_judgment": 5,
+       "reserved_dispatch": 0
+      },
+      "scoped_outstanding": {
+       "remaining_observation_ids": [
+        "obs:observer-0-2",
+        "obs:observer-0-3",
+        "obs:observer-1-3",
+        "obs:observer-2-1",
+        "obs:observer-2-2",
+        "obs:observer-3-1",
+        "obs:observer-3-3",
+        "obs:observer-3-4",
+        "obs:observer-4-3",
+        "obs:observer-4-4",
+        "obs:observer-5-1",
+        "obs:observer-5-4",
+        "obs:observer-6-4",
+        "obs:observer-7-2",
+        "obs:observer-7-3",
+        "obs:observer-7-4"
+       ],
+       "awaiting_cluster_ids": [
+        "cluster:15c1d632-6408-457b-9faf-8734815d47dc",
+        "cluster:90fa77be-0184-4647-9585-2e5e84eafa04",
+        "cluster:a67a7a6b-9f51-40bb-acc2-a1a94d7e8902",
+        "cluster:b19f6fe0-ada4-4261-ae21-167180566e00",
+        "cluster:fcedea70-deb5-4701-aa42-0806e7344573"
+       ],
+       "reserved_cluster_ids": []
+      },
+      "finish_rejections": 0,
+      "recovered_reserved": []
+     },
+     {
+      "pass": 1,
+      "paused": "model_call_budget",
+      "model_calls": 30,
+      "pending_counts": {
+       "unclustered": 16,
+       "awaiting_judgment": 0,
+       "reserved_dispatch": 0
+      },
+      "scoped_outstanding": {
+       "remaining_observation_ids": [],
+       "awaiting_cluster_ids": [],
+       "reserved_cluster_ids": []
+      },
+      "finish_rejections": 0,
+      "recovered_reserved": []
+     },
+     {
+      "pass": 2,
+      "paused": "model_call_budget",
+      "model_calls": 30,
+      "pending_counts": {
+       "unclustered": 2,
+       "awaiting_judgment": 0,
+       "reserved_dispatch": 0
+      },
+      "scoped_outstanding": {
+       "remaining_observation_ids": [
+        "obs:observer-7-3",
+        "obs:observer-7-4"
+       ],
+       "awaiting_cluster_ids": [],
+       "reserved_cluster_ids": []
+      },
+      "finish_rejections": 0,
+      "recovered_reserved": []
+     },
+     {
+      "pass": 3,
+      "paused": null,
+      "model_calls": 15,
+      "pending_counts": {
+       "unclustered": 0,
+       "awaiting_judgment": 0,
+       "reserved_dispatch": 0
+      },
+      "scoped_outstanding": {
+       "remaining_observation_ids": [],
+       "awaiting_cluster_ids": [],
+       "reserved_cluster_ids": []
+      },
+      "finish_rejections": 0,
+      "recovered_reserved": []
+     }
+    ],
+    "approx_tokens": 259803,
+    "clusters": 23,
+    "outstanding_final": {
+     "unclustered": 0,
+     "awaiting_judgment": 0,
+     "reserved_dispatch": 0
+    },
+    "workflow_created_count": 21
+   },
+   "batch8-r2": {
+    "model_calls": 104,
+    "tool_calls": [
+     "counts",
+     "apply_consolidation",
+     "apply_consolidation",
+     "apply_consolidation",
+     "list_cluster_summaries",
+     "apply_consolidation",
+     "apply_consolidation",
+     "apply_consolidation",
+     "apply_consolidation",
+     "outstanding_work",
+     "outstanding_work",
+     "inspect_observation",
+     "inspect_observation",
+     "list_cluster_summaries",
+     "list_cluster_summaries",
+     "list_cluster_summaries",
+     "outstanding_work",
+     "inspect_observation",
+     "inspect_observation",
+     "outstanding_work",
+     "outstanding_work",
+     "outstanding_work",
+     "inspect_observation",
+     "inspect_observation",
+     "counts",
+     "list_cluster_summaries",
+     "list_cluster_summaries",
+     "inspect_observation",
+     "inspect_observation",
+     "inspect_observation",
+     "counts",
+     "list_cluster_summaries",
+     "apply_consolidation",
+     "apply_consolidation",
+     "apply_consolidation",
+     "apply_consolidation",
+     "search_meaning",
+     "apply_consolidation",
+     "apply_consolidation",
+     "outstanding_work",
+     "outstanding_work",
+     "outstanding_work",
+     "inspect_observation",
+     "list_cluster_summaries",
+     "outstanding_work",
+     "inspect_observation",
+     "inspect_observation",
+     "inspect_observation",
+     "list_cluster_summaries",
+     "inspect_observation",
+     "list_cluster_summaries",
+     "inspect_observation",
+     "list_cluster_summaries",
+     "outstanding_work",
+     "outstanding_work",
+     "outstanding_work",
+     "outstanding_work",
+     "outstanding_work",
+     "outstanding_work",
+     "counts",
+     "list_cluster_summaries",
+     "apply_consolidation",
+     "search_keyword",
+     "apply_consolidation",
+     "search_keyword",
+     "search_keyword",
+     "apply_consolidation",
+     "apply_consolidation",
+     "inspect_cluster",
+     "inspect_cluster",
+     "prior_workflow_outcomes",
+     "prior_workflow_outcomes",
+     "apply_consolidation",
+     "outstanding_work",
+     "inspect_observation",
+     "inspect_observation",
+     "inspect_observation",
+     "inspect_observation",
+     "inspect_observation",
+     "inspect_observation",
+     "inspect_observation",
+     "counts",
+     "outstanding_work",
+     "outstanding_work",
+     "list_cluster_summaries",
+     "inspect_observation",
+     "inspect_observation",
+     "counts",
+     "list_cluster_summaries",
+     "apply_consolidation",
+     "search_meaning",
+     "apply_consolidation",
+     "search_keyword",
+     "search_keyword",
+     "search_keyword",
+     "apply_consolidation",
+     "apply_consolidation",
+     "inspect_cluster",
+     "apply_consolidation"
+    ],
+    "tool_call_counts": {
+     "apply_consolidation": 23,
+     "counts": 6,
+     "inspect_cluster": 3,
+     "inspect_observation": 24,
+     "list_cluster_summaries": 14,
+     "outstanding_work": 19,
+     "prior_workflow_outcomes": 2,
+     "search_keyword": 6,
+     "search_meaning": 2
+    },
+    "passes": [
+     {
+      "pass": 0,
+      "paused": "model_call_budget",
+      "model_calls": 30,
+      "pending_counts": {
+       "unclustered": 23,
+       "awaiting_judgment": 0,
+       "reserved_dispatch": 0
+      },
+      "scoped_outstanding": {
+       "remaining_observation_ids": [],
+       "awaiting_cluster_ids": [],
+       "reserved_cluster_ids": []
+      },
+      "finish_rejections": 0,
+      "recovered_reserved": []
+     },
+     {
+      "pass": 1,
+      "paused": "model_call_budget",
+      "model_calls": 30,
+      "pending_counts": {
+       "unclustered": 15,
+       "awaiting_judgment": 0,
+       "reserved_dispatch": 0
+      },
+      "scoped_outstanding": {
+       "remaining_observation_ids": [],
+       "awaiting_cluster_ids": [],
+       "reserved_cluster_ids": []
+      },
+      "finish_rejections": 0,
+      "recovered_reserved": []
+     },
+     {
+      "pass": 2,
+      "paused": "model_call_budget",
+      "model_calls": 30,
+      "pending_counts": {
+       "unclustered": 7,
+       "awaiting_judgment": 0,
+       "reserved_dispatch": 0
+      },
+      "scoped_outstanding": {
+       "remaining_observation_ids": [],
+       "awaiting_cluster_ids": [],
+       "reserved_cluster_ids": []
+      },
+      "finish_rejections": 0,
+      "recovered_reserved": []
+     },
+     {
+      "pass": 3,
+      "paused": null,
+      "model_calls": 14,
+      "pending_counts": {
+       "unclustered": 0,
+       "awaiting_judgment": 0,
+       "reserved_dispatch": 0
+      },
+      "scoped_outstanding": {
+       "remaining_observation_ids": [],
+       "awaiting_cluster_ids": [],
+       "reserved_cluster_ids": []
+      },
+      "finish_rejections": 0,
+      "recovered_reserved": []
+     }
+    ],
+    "approx_tokens": 292521,
+    "clusters": 26,
+    "outstanding_final": {
+     "unclustered": 0,
+     "awaiting_judgment": 0,
+     "reserved_dispatch": 0
+    },
+    "workflow_created_count": 24
+   }
+  }
+ },
+ "iteration_failures_disclosed": [
+  {
+   "run": "batch-recovery3",
+   "protocol": "JSON batch operations",
+   "batch8": {
+    "recognized": 6,
+    "misses": 17,
+    "calls": 23,
+    "tokens": 63621,
+    "final_outstanding": {
+     "unclustered": 25,
+     "awaiting_judgment": 0,
+     "reserved_dispatch": 0
+    }
+   },
+   "batch31": {
+    "recognized": 6,
+    "misses": 17,
+    "calls": 11,
+    "tokens": 61078,
+    "final_outstanding": {
+     "unclustered": 21,
+     "awaiting_judgment": 6,
+     "reserved_dispatch": 0
+    }
+   },
+   "batch8_r2": {
+    "recognized": 0,
+    "misses": 23,
+    "calls": 9,
+    "tokens": 22547,
+    "final_outstanding": {
+     "unclustered": 31,
+     "awaiting_judgment": 0,
+     "reserved_dispatch": 0
+    }
+   },
+   "cause": "truncated/unparseable batch JSON; no false merges"
+  },
+  {
+   "run": "batch-recovery4",
+   "protocol": "compact JSON, batches <=3",
+   "batch8": {
+    "recognized": 16,
+    "misses": 7,
+    "decisions": {
+     "pending": 16
+    },
+    "calls": 40,
+    "tokens": 159348
+   },
+   "batch31": {
+    "recognized": 9,
+    "misses": 14,
+    "calls": 20,
+    "tokens": 106371
+   },
+   "batch8_r2": {
+    "recognized": 19,
+    "misses": 4,
+    "decisions": {
+     "pending": 19
+    },
+    "calls": 45,
+    "tokens": 183548
+   },
+   "cause": "creates applied, decision turns truncated; pending state durable"
+  },
+  {
+   "run": "batch-recovery5",
+   "protocol": "pending-decisions-first",
+   "batch8": {
+    "recognized": 0,
+    "misses": 23,
+    "calls": 9,
+    "tokens": 22223
+   },
+   "batch31": {
+    "recognized": 19,
+    "misses": 4,
+    "calls": 105,
+    "tokens": 494372
+   },
+   "batch8_r2": {
+    "recognized": 0,
+    "misses": 23,
+    "calls": 9,
+    "tokens": 22223
+   },
+   "cause": "initial JSON truncation / read-tool looping; high variance"
+  },
+  {
+   "run": "batch-recovery6",
+   "protocol": "line protocol",
+   "batch8": {
+    "recognized": 17,
+    "misses": 6,
+    "calls": 137,
+    "tokens": 430400,
+    "final_outstanding": {
+     "unclustered": 8,
+     "awaiting_judgment": 1,
+     "reserved_dispatch": 0
+    }
+   },
+   "batch31": {
+    "recognized": 23,
+    "misses": 0,
+    "calls": 83,
+    "tokens": 296277
+   },
+   "batch8_r2": {
+    "recognized": 23,
+    "misses": 0,
+    "calls": 104,
+    "tokens": 337350
+   },
+   "cause": "batch8 read-tool looping; duplicate-read guard added"
+  },
+  {
+   "run": "batch-recovery7",
+   "protocol": "line protocol + duplicate-read guard",
+   "batch8": {
+    "recognized": 23,
+    "misses": 0,
+    "calls": 136,
+    "tokens": 398076,
+    "final_outstanding": {
+     "unclustered": 0,
+     "awaiting_judgment": 0,
+     "reserved_dispatch": 0
+    }
+   }
+  }
+ ],
+ "pipeline_call_count_note": "Pipeline usage records calls=56 while judge_splitter_calls=43 and proposal_calls=14 sum to 57. Preserved as recorded; token totals are complete per harness accounting, call total has a one-call inconsistency.",
+ "original_eight_apparent_misses": "Accounted as scoring/recovery artifact: final single8 and all final batch arms recognize 23/23 including deferred/pending export; exact identities of original eight are unrecoverable from original report because candidate-to-reference mapping was not retained, so marked unknown rather than reconstructed.",
+ "recommendation": "Batching with line protocol preserved recognition (23/23 all final batch arms) and reduced calls/tokens versus corrected single-action, most clearly batch31 (83 vs 135 calls; 296,277 vs 513,161 tokens). It remains far more expensive than raw review at 31 observations. Largest remaining cost is repeated prompt context across many model turns/read tools, not completion tokens. Next measurement should be many days / more history than fits context; do not change model based on this round alone."
+}

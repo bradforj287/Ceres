@@ -15,6 +15,7 @@ traces, clusters, reinforcement/decay, and dispatch judgment.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import uuid
@@ -32,8 +33,10 @@ You are the Ceres Lite consolidator agent. Your two jobs:
    now or defer, with a specific evidence-based reason.
 
 Persistent playbook:
-- Be economical: one retrieval pass, then act. Do not re-list or
-  re-search what you already saw this pass.
+- Be economical: one retrieval pass, then act. If complete summaries
+  are in context, do not search per observation. Do not re-list or
+  re-search what you already saw this pass. At most one search per
+  distinct issue before acting on clear results.
 - Check counts first. If active cluster summaries fit comfortably
   (roughly <=30), read them together before searching. If many,
   search by meaning/keyword instead of listing everything.
@@ -63,19 +66,43 @@ Persistent playbook:
   explicitly when a bound is reached. Unfinished observations stay
   unclustered for the next pass.
 
-Reply with exactly one JSON object per turn:
+Batching (primary path): include dispatch/defer for affected
+clusters in the same batch whenever judgment is clear. Submit
+straightforward cases in ONE apply_consolidation turn using ONLY
+this line protocol (no JSON, no prose):
+apply_consolidation <batch-id>
+create|new1|O1,O2|summary|reason
+join|O3|C42|reason
+preserve_competing|O4|C42|summary|reason
+dispatch|new1|title|reason
+defer|C42|reason
+update_summary|C42|summary|reason
+Local refs resolve to durable cluster IDs in code. Cluster targets
+may use the short alias from summaries. Leave ambiguous observations
+pending and request more evidence with read tools. Batches <=3
+operations, summaries/titles <=8 words, reasons <=6 words. Receipts
+report applied / already_applied / rejected / pending per operation.
+
+For non-batch tools reply with exactly one JSON object:
 {"tool": "<tool name>", "args": {...}, "reason": "<why this tool now>"}
 Use {"tool": "finish", "args": {"summary": "..."}, "reason": "..."}
-when done. No prose outside JSON.
+only when scoped outstanding work is decided. No prose outside the
+JSON object or batch lines.
+"""
+
+SINGLE_ACTION_PLAYBOOK = PLAYBOOK.split("Batching (primary path):")[0] + """Reply with exactly one JSON object per turn:
+{"tool": "<tool name>", "args": {...}, "reason": "<why this tool now>"}
+Use {"tool": "finish", "args": {"summary": "..."}, "reason": "..."}
+only when scoped outstanding work is decided. No prose outside JSON.
 """
 
 TOOL_SPECS = {
     "counts": "counts() -> observation/cluster/workflow counts by state",
     "list_cluster_summaries": (
-        "list_cluster_summaries(status?, limit?) -> cluster summaries "
-        "incl. expired/suppressed if status omitted"),
-    "search_meaning": "search_meaning(query, k?) -> clusters by embedding",
-    "search_keyword": "search_keyword(query, k?) -> clusters by keywords",
+        "list_cluster_summaries(status?, limit?, cursor?) -> "
+        "{total,returned,next_cursor,complete,items[compact]}"),
+    "search_meaning": "search_meaning(query, k?) -> {total,returned,complete,items[compact]}",
+    "search_keyword": "search_keyword(query, k?) -> {total,returned,complete,items[compact]}",
     "inspect_cluster": "inspect_cluster(cluster_id) -> summary + traces",
     "inspect_observation": "inspect_observation(observation_id)",
     "prior_workflow_outcomes": (
@@ -93,6 +120,13 @@ TOOL_SPECS = {
         "dispatch(cluster_id, title, rationale) -> reserve epoch/key, "
         "create workflow item if workflow system attached"),
     "defer": "defer(cluster_id, reason) -> record deferral decision",
+    "outstanding_work": (
+        "outstanding_work(limit?) -> unclustered / awaiting-judgment / "
+        "reserved-dispatch counts and compact items"),
+    "apply_consolidation": (
+        "apply_consolidation(operations, batch_id?) -> receipts; "
+        "operations kinds create/join/preserve_competing/"
+        "update_summary/dispatch/defer with local refs"),
     "finish": "finish(summary)",
 }
 
@@ -105,6 +139,31 @@ def _loads(raw, default):
         return default
 
 
+
+def parse_model_action(raw):
+    text = str(raw).strip()
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if lines and lines[0].startswith("apply_consolidation"):
+        batch_id = lines[0].split(maxsplit=1)[1] if len(
+            lines[0].split(maxsplit=1)) > 1 else "batch"
+        operations = []
+        for line in lines[1:]:
+            parts = [part.strip() for part in line.split("|")]
+            if parts and parts[0] == "create" and len(parts) >= 3:
+                parts[2] = [x.strip() for x in parts[2].split(",")
+                            if x.strip()]
+            operations.append(parts)
+        if not operations:
+            raise ValueError("empty batch")
+        return {"tool": "apply_consolidation",
+                "args": {"batch_id": batch_id,
+                         "operations": operations},
+                "reason": "batch"}
+    action = json.loads(text[text.index("{"):text.rindex("}") + 1])
+    if not isinstance(action, dict) or not action.get("tool"):
+        raise ValueError("missing tool")
+    return action
+
 class ConsolidatorTools:
     """Comprehensive tools; code enforces invariants atomically."""
 
@@ -112,6 +171,11 @@ class ConsolidatorTools:
         self.kg = kg
         self.workflow = workflow_system
         self.calls = []
+        # Runner scope: None = unrestricted (direct tool use/tests).
+        self.allowed_observation_ids = None
+        self.allowed_decision_cluster_ids = None
+        self.affected_cluster_ids = set()
+        self.batching = True
 
     # -- read tools ----------------------------------------------------
     def counts(self):
@@ -129,7 +193,143 @@ class ConsolidatorTools:
             "active_clusters": q(
                 "SELECT COUNT(*) FROM clusters WHERE status IN "
                 "('open','dispatched','dropped')"),
+            "outstanding": self.outstanding_counts(),
         }
+
+    def outstanding_counts(self):
+        q = lambda sql: self.kg.db.execute(sql).fetchone()[0]  # noqa
+        return {
+            "unclustered": q(
+                "SELECT COUNT(*) FROM observations WHERE "
+                "status='active' AND cluster_id IS NULL"),
+            "awaiting_judgment": q(
+                "SELECT COUNT(*) FROM clusters WHERE "
+                "decision_state='awaiting' AND status='open' AND "
+                "dispatch_reserved_key IS NULL AND "
+                "(workflow_state IS NULL OR workflow_state='completed')"),
+            "reserved_dispatch": q(
+                "SELECT COUNT(*) FROM clusters WHERE "
+                "dispatch_reserved_key IS NOT NULL"),
+        }
+
+    def _evidence_hash(self, cluster_id):
+        ids = [r[0] for r in self.kg.db.execute(
+            "SELECT id FROM observations WHERE cluster_id=? AND "
+            "status IN ('active','duplicate') ORDER BY id",
+            (cluster_id,))]
+        return hashlib.sha256(
+            "\n".join(ids).encode()).hexdigest()[:16]
+
+    def _mark_awaiting(self, cluster_id):
+        self.affected_cluster_ids.add(cluster_id)
+        self.kg.db.execute(
+            "UPDATE clusters SET decision_state='awaiting',"
+            "decision_evidence_hash=?,"
+            "decision_pending_since=COALESCE(decision_pending_since,?),"
+            "dispatch_decision=NULL,dispatch_decision_reason=NULL,"
+            "dispatch_decided_at=NULL WHERE id=? AND "
+            "dispatch_reserved_key IS NULL AND "
+            "(workflow_state IS NULL OR workflow_state='completed')",
+            (self._evidence_hash(cluster_id), self.kg.now(),
+             cluster_id))
+
+    def _mark_decided(self, cluster_id, state="decided"):
+        self.kg.db.execute(
+            "UPDATE clusters SET decision_state=?,"
+            "decision_evidence_hash=?,decision_pending_since=NULL "
+            "WHERE id=?",
+            (state, self._evidence_hash(cluster_id), cluster_id))
+
+    def _compact_summary(self, row, similarity=None, overlap=None):
+        d = dict(row)
+        members = self.kg.db.execute(
+            "SELECT id,author FROM observations WHERE cluster_id=? "
+            "AND status IN ('active','duplicate') ORDER BY id",
+            (d["id"],)).fetchall()
+        out = {
+            "id": d["id"], "alias": (d.get("guid") or d["id"])[:8],
+            "guid": d.get("guid"),
+            "summary": (d.get("representative_text") or "")[:240],
+            "status": d.get("status"),
+            "decision_state": d.get("decision_state"),
+            "dispatch_decision": d.get("dispatch_decision"),
+            "workflow_state": d.get("workflow_state"),
+            "workflow_id": d.get("workflow_id"),
+            "reinforcement": d.get("reinforcement"),
+            "distinct_authors": d.get("distinct_authors"),
+            "member_observation_ids": [m[0] for m in members],
+            "authors": sorted({m[1] for m in members}),
+            "cooldown_until": d.get("cooldown_until"),
+            "expires_at": d.get("expires_at"),
+        }
+        if similarity is not None:
+            out["similarity"] = round(similarity, 4)
+        if overlap is not None:
+            out["keyword_overlap"] = overlap
+        return out
+
+    def outstanding_work(self, limit=50):
+        limit = max(1, int(limit))
+        unclustered = [r[0] for r in self.kg.db.execute(
+            "SELECT id FROM observations WHERE status='active' AND "
+            "cluster_id IS NULL ORDER BY created_at,id LIMIT ?",
+            (limit,))]
+        awaiting_rows = self.kg.db.execute(
+            "SELECT * FROM clusters WHERE decision_state='awaiting' "
+            "AND status='open' AND dispatch_reserved_key IS NULL AND "
+            "(workflow_state IS NULL OR workflow_state='completed') "
+            "ORDER BY COALESCE(decision_pending_since,created_at),id "
+            "LIMIT ?", (limit,)).fetchall()
+        reserved_rows = self.kg.db.execute(
+            "SELECT * FROM clusters WHERE "
+            "dispatch_reserved_key IS NOT NULL ORDER BY "
+            "dispatch_reserved_at,id LIMIT ?", (limit,)).fetchall()
+        counts = self.outstanding_counts()
+        return {
+            "counts": counts,
+            "unclustered_observation_ids": unclustered,
+            "awaiting_judgment": [
+                self._compact_summary(r) for r in awaiting_rows],
+            "reserved_dispatch": [{
+                **self._compact_summary(r),
+                "reserved_epoch": r["dispatch_reserved_epoch"],
+                "reserved_key": r["dispatch_reserved_key"],
+                "work_id": r["work_id"]} for r in reserved_rows],
+            "returned": {
+                "unclustered": len(unclustered),
+                "awaiting_judgment": len(awaiting_rows),
+                "reserved_dispatch": len(reserved_rows)},
+            "complete": all(
+                counts[k] <= limit for k in counts),
+        }
+
+    def _resolve_cluster_id(self, cluster_id):
+        if not cluster_id:
+            return cluster_id
+        row = self.kg.db.execute(
+            "SELECT id FROM clusters WHERE id=? OR guid=?",
+            (cluster_id, cluster_id)).fetchone()
+        if row:
+            return row[0]
+        rows = self.kg.db.execute(
+            "SELECT id FROM clusters WHERE guid LIKE ? OR id LIKE ?",
+            (str(cluster_id) + "%", "%" + str(cluster_id) + "%")).fetchall()
+        return rows[0][0] if len(rows) == 1 else cluster_id
+
+    def _check_observation_scope(self, observation_id):
+        if self.allowed_observation_ids is not None and \
+                observation_id not in self.allowed_observation_ids:
+            raise ValueError(
+                f"observation {observation_id} outside scoped batch")
+
+    def _check_decision_scope(self, cluster_id):
+        if self.allowed_decision_cluster_ids is None:
+            return
+        cid = self._resolve_cluster_id(cluster_id)
+        if cid not in self.allowed_decision_cluster_ids and \
+                cid not in self.affected_cluster_ids:
+            raise ValueError(
+                f"cluster {cluster_id} outside scoped decisions")
 
     def _cluster_summary(self, row):
         d = dict(row)
@@ -142,13 +342,27 @@ class ConsolidatorTools:
         d["authors"] = sorted({m[1] for m in members})
         return d
 
-    def list_cluster_summaries(self, status=None, limit=200):
-        rows = self.kg.list_clusters(status=status, limit=int(limit))
-        return [self._cluster_summary(
-            self.kg.db.execute("SELECT * FROM clusters WHERE id=?",
-                               (r["id"],)).fetchone()) for r in rows]
+    def list_cluster_summaries(self, status=None, limit=200,
+                               cursor=None):
+        limit = max(1, int(limit))
+        offset = int(cursor or 0)
+        rows = self.kg.list_clusters(status=status, limit=100000)
+        total = len(rows)
+        page = rows[offset:offset + limit]
+        items = []
+        for r in page:
+            row = self.kg.db.execute(
+                "SELECT * FROM clusters WHERE id=?",
+                (r["id"],)).fetchone()
+            items.append(self._compact_summary(row))
+        next_cursor = offset + len(page)
+        return {"total": total, "returned": len(items),
+                "cursor": offset,
+                "next_cursor": next_cursor if next_cursor < total else None,
+                "complete": next_cursor >= total, "items": items}
 
     def search_meaning(self, query, k=10):
+        k = max(1, int(k))
         qvec = self.kg.embedder.encode([query])[0]
         hits = []
         for r in self.kg.db.execute(
@@ -156,14 +370,14 @@ class ConsolidatorTools:
             sim = float(kgmod.blob_to_vec(r["embedding"]) @ qvec)
             hits.append((sim, r))
         hits.sort(key=lambda x: -x[0])
-        out = []
-        for sim, r in hits[:int(k)]:
-            d = self._cluster_summary(r)
-            d["similarity"] = round(sim, 4)
-            out.append(d)
-        return out
+        items = [self._compact_summary(r, similarity=sim)
+                 for sim, r in hits[:k]]
+        return {"total": len(hits), "returned": len(items),
+                "next_cursor": None, "complete": len(items) >= len(hits),
+                "items": items}
 
     def search_keyword(self, query, k=10):
+        k = max(1, int(k))
         tokens = set(re.findall(r"[a-z0-9_]+", query.lower()))
         hits = []
         for r in self.kg.db.execute("SELECT * FROM clusters"):
@@ -177,15 +391,14 @@ class ConsolidatorTools:
             if overlap:
                 hits.append((overlap, r))
         hits.sort(key=lambda x: -x[0])
-        out = []
-        for overlap, r in hits[:int(k)]:
-            d = self._cluster_summary(r)
-            d["keyword_overlap"] = overlap
-            out.append(d)
-        return out
+        items = [self._compact_summary(r, overlap=overlap)
+                 for overlap, r in hits[:k]]
+        return {"total": len(hits), "returned": len(items),
+                "next_cursor": None, "complete": len(items) >= len(hits),
+                "items": items}
 
     def inspect_cluster(self, cluster_id):
-        c = self.kg.get_cluster(cluster_id)
+        c = self.kg.get_cluster(self._resolve_cluster_id(cluster_id))
         if not c:
             return {"error": f"no cluster {cluster_id}"}
         c["prior_workflow_outcomes"] = self.prior_workflow_outcomes(
@@ -197,7 +410,7 @@ class ConsolidatorTools:
             "error": f"no observation {observation_id}"}
 
     def prior_workflow_outcomes(self, cluster_id):
-        c = self.kg.get_cluster(cluster_id)
+        c = self.kg.get_cluster(self._resolve_cluster_id(cluster_id))
         if not c:
             return {"error": f"no cluster {cluster_id}"}
         work = [dict(r) for r in self.kg.db.execute(
@@ -215,7 +428,8 @@ class ConsolidatorTools:
                 "reserved_epoch": c.get("dispatch_reserved_epoch"),
                 "reserved_key": c.get("dispatch_reserved_key"),
                 "work_items": work,
-                "events": self.kg.list_cluster_history(c["id"])}
+                "events": self.kg.list_cluster_history(c["id"])[-10:],
+                "events_total": len(self.kg.list_cluster_history(c["id"]))}
 
     # -- write tools (atomic, invariant-enforcing) ---------------------
     def _refresh_cluster(self, cluster_id):
@@ -249,14 +463,16 @@ class ConsolidatorTools:
              cluster_id))
 
     def join_cluster(self, observation_id, cluster_id, reason=""):
+        self._check_observation_scope(observation_id)
         self.kg.db.execute("BEGIN IMMEDIATE")
         try:
             o = self.kg.db.execute(
                 "SELECT * FROM observations WHERE id=?",
                 (observation_id,)).fetchone()
+            resolved = self._resolve_cluster_id(cluster_id)
             c = self.kg.db.execute(
-                "SELECT * FROM clusters WHERE id=? OR guid=?",
-                (cluster_id, cluster_id)).fetchone()
+                "SELECT * FROM clusters WHERE id=?",
+                (resolved,)).fetchone()
             if not o or o["status"] != "active":
                 raise ValueError("observation not active")
             if o["cluster_id"]:
@@ -268,6 +484,7 @@ class ConsolidatorTools:
                 "UPDATE observations SET cluster_id=? WHERE id=?",
                 (c["id"], observation_id))
             self._refresh_cluster(c["id"])
+            self._mark_awaiting(c["id"])
             self.kg._event("agentic-consolidator", "observation",
                            observation_id, "joined_cluster",
                            {"cluster_id": c["id"], "reason": reason})
@@ -278,6 +495,9 @@ class ConsolidatorTools:
         return self.inspect_cluster(c["id"])
 
     def create_cluster(self, observation_id, summary, reason=""):
+        self._check_observation_scope(observation_id)
+        if not summary or not str(summary).strip():
+            raise ValueError("create_cluster requires summary")
         self.kg.db.execute("BEGIN IMMEDIATE")
         try:
             o = self.kg.db.execute(
@@ -306,6 +526,7 @@ class ConsolidatorTools:
                 "UPDATE observations SET cluster_id=? WHERE id=?",
                 (cid, observation_id))
             self._refresh_cluster(cid)
+            self._mark_awaiting(cid)
             self.kg._event("agentic-consolidator", "cluster", cid,
                            "created", {"observation_id": observation_id,
                                        "summary": summary,
@@ -319,7 +540,7 @@ class ConsolidatorTools:
     def preserve_competing(self, observation_id, competing_cluster_id,
                            summary, reason=""):
         created = self.create_cluster(observation_id, summary, reason)
-        other = self.kg.get_cluster(competing_cluster_id)
+        other = self.kg.get_cluster(self._resolve_cluster_id(competing_cluster_id))
         if not other:
             return {"error": "competing cluster not found",
                     "created": created}
@@ -348,7 +569,7 @@ class ConsolidatorTools:
                 "competing_cluster_id": other["id"]}
 
     def update_summary(self, cluster_id, summary, reason=""):
-        c = self.kg.get_cluster(cluster_id)
+        c = self.kg.get_cluster(self._resolve_cluster_id(cluster_id))
         if not c:
             return {"error": f"no cluster {cluster_id}"}
         self.kg.db.execute(
@@ -356,6 +577,7 @@ class ConsolidatorTools:
             "embedding_model=?,updated_at=? WHERE id=?",
             (summary, self.kg._embed(summary), self.kg.embedder.name,
              self.kg.now(), c["id"]))
+        self.affected_cluster_ids.add(c["id"])
         self.kg._event("agentic-consolidator", "cluster", c["id"],
                        "summary_updated", {"summary": summary,
                                            "reason": reason})
@@ -365,14 +587,17 @@ class ConsolidatorTools:
     def defer(self, cluster_id, reason):
         if not reason or not str(reason).strip():
             return {"error": "defer requires a specific reason"}
-        c = self.kg.get_cluster(cluster_id)
+        self._check_decision_scope(cluster_id)
+        c = self.kg.get_cluster(self._resolve_cluster_id(cluster_id))
         if not c:
             return {"error": f"no cluster {cluster_id}"}
+        self.affected_cluster_ids.add(c["id"])
         self.kg.db.execute(
             "UPDATE clusters SET dispatch_decision='defer',"
             "dispatch_decision_reason=?,dispatch_decided_at=?,"
             "updated_at=? WHERE id=?",
             (reason, self.kg.now(), self.kg.now(), c["id"]))
+        self._mark_decided(c["id"], "decided")
         self.kg._event("agentic-consolidator", "cluster", c["id"],
                        "dispatch_deferred", {"reason": reason})
         self.kg.db.commit()
@@ -389,11 +614,13 @@ class ConsolidatorTools:
         """
         if not rationale or not str(rationale).strip():
             return {"error": "dispatch requires specific rationale"}
+        self._check_decision_scope(cluster_id)
         self.kg.db.execute("BEGIN IMMEDIATE")
         try:
+            resolved = self._resolve_cluster_id(cluster_id)
             c = self.kg.db.execute(
-                "SELECT * FROM clusters WHERE id=? OR guid=?",
-                (cluster_id, cluster_id)).fetchone()
+                "SELECT * FROM clusters WHERE id=?",
+                (resolved,)).fetchone()
             if not c:
                 raise ValueError("no such cluster")
             c = dict(c)
@@ -473,8 +700,10 @@ class ConsolidatorTools:
                      self.kg._embed(title), self.kg.embedder.name,
                      key, json.dumps(members), c["id"], rationale,
                      epoch, key))
+            self.affected_cluster_ids.add(c["id"])
             self.kg.db.execute(
-                "UPDATE clusters SET work_id=?,dispatch_reserved_epoch=?,"
+                "UPDATE clusters SET decision_state='reserved',"
+                "work_id=?,dispatch_reserved_epoch=?,"
                 "dispatch_reserved_key=?,dispatch_reserved_at=?,"
                 "dispatch_decision='dispatch',"
                 "dispatch_decision_reason=?,dispatch_decided_at=?,"
@@ -520,6 +749,7 @@ class ConsolidatorTools:
             "UPDATE clusters SET dispatch_reserved_epoch=NULL,"
             "dispatch_reserved_key=NULL,dispatch_reserved_at=NULL "
             "WHERE id=?", (reserved["cluster_id"],))
+        self._mark_decided(reserved["cluster_id"], "dispatched")
         self.kg.db.commit()
         return {**reserved, "client_id": reserved["idempotency_key"],
                 "dispatched": ok,
@@ -527,10 +757,287 @@ class ConsolidatorTools:
                 "idempotent_replay": created.get("idempotent_replay"),
                 "payload": payload}
 
+    # -- batch action --------------------------------------------------
+    def apply_consolidation(self, operations, batch_id=None,
+                            after_remote_create=None):
+        """Apply several independent decisions from one model turn.
+
+        Local refs resolve to durable cluster IDs.  Each operation has
+        a stable receipt identity; duplicate submission returns
+        already_applied and never replays a side effect.  Invalid
+        operations are rejected, dependents of a failed create are
+        rejected, independent accepted operations persist.  Dispatch
+        reservations commit locally before any external workflow call.
+        """
+        if not isinstance(operations, list) or not operations:
+            return {"error": "operations must be a non-empty list",
+                    "receipts": []}
+        canonical = json.dumps(operations, sort_keys=True, default=str)
+        batch_id = batch_id or "batch:" + hashlib.sha256(
+            canonical.encode()).hexdigest()[:24]
+        refs = {}
+        failed_refs = set()
+        assigned_in_batch = {}
+        receipts = []
+        external_dispatches = []  # (receipt_index, cluster_id, title, reason)
+
+        def op_identity(index, op):
+            if op.get("op_id"):
+                return str(op["op_id"])
+            return "op:" + hashlib.sha256(json.dumps(
+                {"batch_id": batch_id, "index": index, "op": op},
+                sort_keys=True, default=str).encode()).hexdigest()[:24]
+
+        def save_receipt(receipt, op):
+            self.kg.db.execute(
+                "INSERT INTO consolidation_operations(op_id,batch_id,"
+                "op_index,kind,payload_json,status,result_json,"
+                "created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?) "
+                "ON CONFLICT(op_id) DO UPDATE SET status=excluded.status,"
+                "result_json=excluded.result_json,"
+                "updated_at=excluded.updated_at",
+                (receipt["op_id"], batch_id, receipt["index"],
+                 receipt["kind"], json.dumps(op, default=str),
+                 receipt["status"],
+                 json.dumps(receipt, default=str),
+                 self.kg.now(), self.kg.now()))
+            self.kg.db.commit()
+
+        def resolve_target(op):
+            target = op.get("target") or op.get("cluster_id") or \
+                op.get("cluster")
+            if target in refs:
+                return refs[target]
+            if target in failed_refs:
+                raise ValueError(f"dependent on failed ref {target}")
+            return self._resolve_cluster_id(target)
+
+        def observations_of(op):
+            obs = op.get("observations") or op.get("observation_ids") or \
+                op.get("observation_id") or op.get("observation")
+            if isinstance(obs, str):
+                return [obs]
+            return list(obs or [])
+
+        def validate_observations(obs_ids):
+            if not obs_ids:
+                raise ValueError("operation requires observation(s)")
+            for oid in obs_ids:
+                self._check_observation_scope(oid)
+                if oid in assigned_in_batch:
+                    raise ValueError(
+                        f"observation {oid} assigned twice in batch")
+                row = self.kg.db.execute(
+                    "SELECT status,cluster_id FROM observations "
+                    "WHERE id=?", (oid,)).fetchone()
+                if not row or row[0] != "active":
+                    raise ValueError(f"observation {oid} not active")
+                if row[1]:
+                    raise ValueError(
+                        f"observation {oid} already clustered in {row[1]}")
+
+        for index, raw_op in enumerate(operations):
+            if isinstance(raw_op, (list, tuple)):
+                kind0 = raw_op[0] if raw_op else None
+                if kind0 == "create":
+                    op = {"kind": "create", "ref": raw_op[1],
+                          "observations": raw_op[2],
+                          "summary": raw_op[3], "reason": raw_op[4]}
+                elif kind0 == "join":
+                    op = {"kind": "join", "observation": raw_op[1],
+                          "target": raw_op[2], "reason": raw_op[3]}
+                elif kind0 == "preserve_competing":
+                    op = {"kind": "preserve_competing",
+                          "observation": raw_op[1], "target": raw_op[2],
+                          "summary": raw_op[3], "reason": raw_op[4]}
+                elif kind0 == "dispatch":
+                    op = {"kind": "dispatch", "target": raw_op[1],
+                          "title": raw_op[2], "reason": raw_op[3]}
+                elif kind0 == "defer":
+                    op = {"kind": "defer", "target": raw_op[1],
+                          "reason": raw_op[2]}
+                elif kind0 == "update_summary":
+                    op = {"kind": "update_summary", "target": raw_op[1],
+                          "summary": raw_op[2], "reason": raw_op[3]}
+                else:
+                    op = {"kind": kind0}
+            else:
+                op = dict(raw_op or {})
+            kind = op.get("kind") or op.get("type") or op.get("op")
+            kind = {"join_cluster": "join", "create_cluster": "create"}.get(
+                kind, kind)
+            op_id = op_identity(index, op)
+            receipt = {"op_id": op_id, "batch_id": batch_id,
+                       "index": index, "kind": kind,
+                       "ref": op.get("ref"), "status": "pending"}
+            existing = self.kg.db.execute(
+                "SELECT status,result_json FROM "
+                "consolidation_operations WHERE op_id=?",
+                (op_id,)).fetchone()
+            if existing and existing[0] in ("applied", "already_applied"):
+                prior = _loads(existing[1], {})
+                receipt.update(prior)
+                receipt["status"] = "already_applied"
+                if receipt.get("cluster_id") and op.get("ref"):
+                    refs[op["ref"]] = receipt["cluster_id"]
+                for oid in observations_of(op):
+                    assigned_in_batch[oid] = receipt.get("cluster_id")
+                receipts.append(receipt)
+                continue
+            if existing and existing[0] == "rejected":
+                prior = _loads(existing[1], {})
+                receipt.update(prior)
+                receipt["status"] = "rejected"
+                if op.get("ref"):
+                    failed_refs.add(op["ref"])
+                receipts.append(receipt)
+                continue
+            try:
+                reason = op.get("reason") or op.get("rationale") or ""
+                if kind in ("create", "join", "preserve_competing",
+                            "update_summary", "dispatch", "defer") and \
+                        not str(reason).strip():
+                    raise ValueError(f"{kind} requires a specific reason")
+                if kind == "create":
+                    obs_ids = observations_of(op)
+                    validate_observations(obs_ids)
+                    summary = op.get("summary") or op.get("title")
+                    if not summary:
+                        raise ValueError("create requires summary")
+                    created = self.create_cluster(
+                        obs_ids[0], summary, reason)
+                    cid = created["id"]
+                    for oid in obs_ids[1:]:
+                        self.join_cluster(oid, cid, reason)
+                    if op.get("ref"):
+                        refs[op["ref"]] = cid
+                    for oid in obs_ids:
+                        assigned_in_batch[oid] = cid
+                    receipt.update(status="applied", cluster_id=cid,
+                                   observation_ids=obs_ids)
+                elif kind == "join":
+                    obs_ids = observations_of(op)
+                    validate_observations(obs_ids)
+                    cid = resolve_target(op)
+                    if not cid:
+                        raise ValueError("join requires target")
+                    for oid in obs_ids:
+                        joined = self.join_cluster(oid, cid, reason)
+                        cid = joined["id"]
+                    for oid in obs_ids:
+                        assigned_in_batch[oid] = cid
+                    receipt.update(status="applied", cluster_id=cid,
+                                   observation_ids=obs_ids)
+                elif kind == "preserve_competing":
+                    obs_ids = observations_of(op)
+                    validate_observations(obs_ids)
+                    if len(obs_ids) != 1:
+                        raise ValueError(
+                            "preserve_competing takes one observation")
+                    competing = resolve_target(op) or \
+                        op.get("competing_cluster_id")
+                    out = self.preserve_competing(
+                        obs_ids[0], competing,
+                        op.get("summary") or op.get("title") or "",
+                        reason)
+                    if out.get("error"):
+                        raise ValueError(out["error"])
+                    cid = out["created"]["id"]
+                    if op.get("ref"):
+                        refs[op["ref"]] = cid
+                    assigned_in_batch[obs_ids[0]] = cid
+                    receipt.update(status="applied", cluster_id=cid,
+                                   observation_ids=obs_ids,
+                                   competing_cluster_id=competing)
+                elif kind == "update_summary":
+                    cid = resolve_target(op)
+                    out = self.update_summary(
+                        cid, op.get("summary") or "", reason)
+                    if out.get("error"):
+                        raise ValueError(out["error"])
+                    receipt.update(status="applied", cluster_id=out["id"])
+                elif kind == "defer":
+                    cid = resolve_target(op)
+                    out = self.defer(cid, reason)
+                    if out.get("error"):
+                        raise ValueError(out["error"])
+                    receipt.update(status="applied",
+                                   cluster_id=out["cluster_id"],
+                                   decision="defer", reason=reason)
+                elif kind == "dispatch":
+                    cid = resolve_target(op)
+                    title = op.get("title") or \
+                        "Investigate maintenance signal"
+                    # Local phase only: reserve epoch/key atomically.
+                    reserved = self.reserve_dispatch(cid, title, reason)
+                    if reserved.get("error"):
+                        raise ValueError(reserved["error"])
+                    receipt.update(
+                        status="pending",
+                        cluster_id=reserved["cluster_id"],
+                        decision=reserved.get("decision"),
+                        work_id=reserved.get("work_id"),
+                        epoch=reserved.get("epoch"),
+                        idempotency_key=reserved.get("idempotency_key"),
+                        workflow_id=reserved.get("workflow_id"),
+                        reason=reason)
+                    if reserved.get("decision") == "already_open":
+                        receipt["status"] = "applied"
+                    else:
+                        external_dispatches.append(
+                            (len(receipts), reserved["cluster_id"],
+                             title, reason))
+                else:
+                    raise ValueError(f"unknown operation kind {kind!r}")
+            except Exception as e:
+                receipt.update(status="rejected", error=str(e))
+                if op.get("ref"):
+                    failed_refs.add(op["ref"])
+            receipts.append(receipt)
+            save_receipt(receipt, op)
+
+        # External phase: all local assignments/reservations committed.
+        for receipt_index, cid, title, reason in external_dispatches:
+            receipt = receipts[receipt_index]
+            try:
+                out = self.dispatch(
+                    cid, title, reason,
+                    after_remote_create=after_remote_create)
+                if out.get("error"):
+                    receipt.update(status="pending", error=out["error"])
+                elif out.get("workflow_id"):
+                    receipt.update(status="applied",
+                                   workflow_id=out["workflow_id"],
+                                   decision="dispatch",
+                                   idempotent_replay=out.get(
+                                       "idempotent_replay"))
+                else:
+                    receipt.update(status="pending",
+                                   decision="reserved",
+                                   note=out.get("note"))
+            except Exception as e:
+                # Reservation persists; next invocation reconciles with
+                # the same epoch/key.  Never a duplicate workflow.
+                receipt.update(status="pending",
+                               error=f"{type(e).__name__}: {e}")
+            save_receipt(receipt, operations[receipt_index])
+
+        return {"batch_id": batch_id, "receipts": receipts,
+                "refs": refs,
+                "applied": sum(r["status"] == "applied" for r in receipts),
+                "already_applied": sum(
+                    r["status"] == "already_applied" for r in receipts),
+                "rejected": sum(r["status"] == "rejected" for r in receipts),
+                "pending": sum(r["status"] == "pending" for r in receipts),
+                "outstanding": self.outstanding_counts()}
+
+
     def call(self, name, args):
         args = dict(args or {})
         fn = getattr(self, name, None)
-        if name not in TOOL_SPECS or fn is None or name == "finish":
+        if name == "apply_consolidation" and not self.batching:
+            result = {"error": "batching disabled in single-action mode"}
+        elif name not in TOOL_SPECS or fn is None or name == "finish":
             result = {"error": f"unknown tool {name}"}
         else:
             try:
@@ -567,20 +1074,30 @@ class ScriptedModel:
 
 
 class AgenticConsolidator:
-    """Agent-controlled tool loop over a bounded batch."""
+    """Agent-controlled tool loop over bounded outstanding work.
+
+    Primary mode is batch-capable: one model turn may request
+    information, apply one operation, or submit apply_consolidation
+    with several independent decisions.  batching=False keeps the
+    single-action loop as comparison mode with identical recovery.
+    """
 
     def __init__(self, kg, model, workflow_system=None,
                  max_unclustered=20, max_tool_calls=60,
                  max_model_calls=60, token_budget=120000,
-                 playbook=PLAYBOOK):
+                 playbook=None, batching=True, max_pending=None):
         self.kg = kg
         self.model = model
         self.tools = ConsolidatorTools(kg, workflow_system)
+        self.tools.batching = batching
+        self.batching = batching
         self.max_unclustered = max_unclustered
+        self.max_pending = max_pending or max_unclustered
         self.max_tool_calls = max_tool_calls
         self.max_model_calls = max_model_calls
         self.token_budget = token_budget
-        self.playbook = playbook
+        self.playbook = playbook or (
+            PLAYBOOK if batching else SINGLE_ACTION_PLAYBOOK)
 
     def _batch(self):
         rows = self.kg.db.execute(
@@ -594,24 +1111,139 @@ class AgenticConsolidator:
             "AND cluster_id IS NULL").fetchone()[0]
         return [dict(r) for r in rows], total
 
+    def _awaiting_ids(self):
+        return [r[0] for r in self.kg.db.execute(
+            "SELECT id FROM clusters WHERE decision_state='awaiting' "
+            "AND status='open' AND dispatch_reserved_key IS NULL AND "
+            "(workflow_state IS NULL OR workflow_state='completed') "
+            "ORDER BY COALESCE(decision_pending_since,created_at),id "
+            "LIMIT ?", (self.max_pending,))]
+
+    def _reserved_rows(self):
+        return self.kg.db.execute(
+            "SELECT * FROM clusters WHERE "
+            "dispatch_reserved_key IS NOT NULL ORDER BY "
+            "dispatch_reserved_at,id").fetchall()
+
+    def _reconcile_reserved(self):
+        """Retry reserved dispatches with same epoch/key, no model."""
+        recovered = []
+        if self.tools.workflow is None:
+            return recovered
+        for row in self._reserved_rows():
+            title_row = self.kg.db.execute(
+                "SELECT title FROM work_items WHERE id=?",
+                (row["work_id"],)).fetchone()
+            title = title_row[0] if title_row else \
+                row["representative_text"]
+            rationale = row["dispatch_decision_reason"] or \
+                "reserved dispatch reconciliation"
+            # Reconciliation is system recovery, not a new decision:
+            # bypass decision scope for this cluster only.
+            saved = self.tools.allowed_decision_cluster_ids
+            self.tools.allowed_decision_cluster_ids = None
+            try:
+                out = self.tools.dispatch(row["id"], title, rationale)
+            except Exception as e:
+                out = {"cluster_id": row["id"], "error": str(e)}
+            finally:
+                self.tools.allowed_decision_cluster_ids = saved
+            recovered.append({
+                "cluster_id": row["id"],
+                "workflow_id": out.get("workflow_id"),
+                "idempotency_key": row["dispatch_reserved_key"],
+                "epoch": row["dispatch_reserved_epoch"],
+                "error": out.get("error")})
+        return recovered
+
+    def _scoped_outstanding(self, batch_ids, selected_awaiting):
+        remaining_obs = [oid for oid in batch_ids
+                         if not self.kg.db.execute(
+                             "SELECT cluster_id FROM observations "
+                             "WHERE id=?", (oid,)).fetchone()[0]]
+        scope_clusters = set(selected_awaiting) | \
+            self.tools.affected_cluster_ids
+        awaiting = []
+        reserved = []
+        for cid in sorted(scope_clusters):
+            row = self.kg.db.execute(
+                "SELECT decision_state,dispatch_reserved_key,status,"
+                "workflow_state FROM clusters WHERE id=?",
+                (cid,)).fetchone()
+            if not row:
+                continue
+            if row[1]:
+                reserved.append(cid)
+            elif row[0] == "awaiting" and row[2] == "open" and \
+                    row[3] in (None, "completed"):
+                awaiting.append(cid)
+        return {"remaining_observation_ids": remaining_obs,
+                "awaiting_cluster_ids": awaiting,
+                "reserved_cluster_ids": reserved}
+
     def run(self):
-        batch, total_unclustered = self._batch()
+        recovered = self._reconcile_reserved()
+        selected_awaiting = self._awaiting_ids()
+        if selected_awaiting:
+            # Pending decisions first: do not admit new observations
+            # until scoped awaiting clusters are decided.
+            batch = []
+            total_unclustered = self.tools.outstanding_counts()[
+                "unclustered"]
+        else:
+            batch, total_unclustered = self._batch()
         batch_ids = [o["id"] for o in batch]
+        total_awaiting = self.tools.outstanding_counts()[
+            "awaiting_judgment"]
+        reserved_ids = [r["id"] for r in self._reserved_rows()]
+        self.tools.allowed_observation_ids = set(batch_ids)
+        self.tools.allowed_decision_cluster_ids = \
+            set(selected_awaiting) | set(reserved_ids)
         transcript = []
+        receipts = []
         approx_tokens = 0
         model_calls = 0
         paused = None
         summary = None
-        if not batch:
-            return {"batch": [], "deferred_unclustered": 0,
-                    "model_calls": 0, "tool_calls": [],
-                    "approx_tokens": 0, "paused": None,
-                    "summary": "no unclustered observations",
-                    "remaining_unclustered": 0}
+        finish_rejections = 0
+        seen_reads = set()
+        parse_retries = 0
+        parse_notice = ""
+
+        def result(paused_value, summary_value):
+            scoped = self._scoped_outstanding(
+                batch_ids, selected_awaiting)
+            return {
+                "batch": batch_ids,
+                "batching": self.batching,
+                "deferred_unclustered": max(
+                    0, total_unclustered - len(batch)),
+                "remaining_unclustered_in_batch":
+                    scoped["remaining_observation_ids"],
+                "selected_awaiting_cluster_ids": selected_awaiting,
+                "scoped_outstanding": scoped,
+                "outstanding": self.tools.outstanding_counts(),
+                "pending_counts": self.tools.outstanding_counts(),
+                "recovered_reserved": recovered,
+                "receipts": receipts,
+                "finish_rejections": finish_rejections,
+                "model_calls": model_calls,
+                "tool_calls": [{"tool": c["tool"], "args": c["args"]}
+                               for c in self.tools.calls],
+                "transcript": transcript,
+                "approx_tokens": approx_tokens,
+                "paused": paused_value, "summary": summary_value,
+                "playbook": self.playbook}
+
+        if not batch and not selected_awaiting and not reserved_ids:
+            return result(None, "idle: no outstanding work")
+
+        tool_specs = dict(TOOL_SPECS)
+        if not self.batching:
+            tool_specs.pop("apply_consolidation", None)
         while True:
-            remaining = [oid for oid in batch_ids if not self.kg.db.execute(
-                "SELECT cluster_id FROM observations WHERE id=?",
-                (oid,)).fetchone()[0]]
+            scoped = self._scoped_outstanding(
+                batch_ids, selected_awaiting)
             if model_calls >= self.max_model_calls:
                 paused = "model_call_budget"
                 break
@@ -621,75 +1253,163 @@ class AgenticConsolidator:
             if approx_tokens >= self.token_budget:
                 paused = "token_budget"
                 break
+            remaining_batch = [o for o in batch
+                               if o["id"] in scoped[
+                                   "remaining_observation_ids"]]
+            awaiting_items = []
+            for cid in scoped["awaiting_cluster_ids"]:
+                row = self.kg.db.execute(
+                    "SELECT * FROM clusters WHERE id=?",
+                    (cid,)).fetchone()
+                if row:
+                    awaiting_items.append(
+                        self.tools._compact_summary(row))
             prompt = (
                 self.playbook + "\n\nTools:\n" +
-                "\n".join(f"- {v}" for v in TOOL_SPECS.values()) +
-                f"\n\nBounded batch ({len(batch)} of "
+                "\n".join(f"- {v}" for v in tool_specs.values()) +
+                f"\n\nRemaining bounded observations "
+                f"({len(remaining_batch)} selected of "
                 f"{total_unclustered} unclustered):\n" +
-                json.dumps(batch, indent=1) +
-                f"\n\nRemaining unclustered in batch: {remaining}\n"
-                f"Counts: {json.dumps(self.tools.counts())}\n"
-                "Action log so far:\n" +
-                json.dumps([{"tool": t.get("tool"), "args": t.get("args"),
-                             "result_id": (t.get("result") or {}).get("id")
-                             if isinstance(t.get("result"), dict) else None}
-                            for t in transcript], default=str) +
-                "\nRecent tool results:\n" +
-                json.dumps(transcript[-2:], default=str)[:8000] +
-                "\n\nChoose the next tool. One JSON object only.")
+                json.dumps(remaining_batch, separators=(",", ":")) +
+                "\nClusters awaiting judgment in scope:\n" +
+                json.dumps(awaiting_items, separators=(",", ":")) +
+                f"\nReserved dispatch cluster IDs: "
+                f"{scoped['reserved_cluster_ids']}\n"
+                f"Outstanding counts: "
+                f"{json.dumps(self.tools.outstanding_counts())}\n"
+                "Compact action log:\n" +
+                json.dumps([{
+                    "tool": t.get("tool"),
+                    "result": _summarize_result(t.get("result"))}
+                    for t in transcript[-8:]], default=str,
+                    separators=(",", ":"))[:6000] +
+                "\nChoose next action. Batch lines or one JSON "
+                "object only; reserve output space.")
+            if approx_tokens + max(1, len(prompt) // 4) > \
+                    self.token_budget and model_calls:
+                paused = "token_budget"
+                break
             approx_tokens += max(1, len(prompt) // 4)
             raw = self.model(prompt)
             model_calls += 1
             approx_tokens += max(1, len(str(raw)) // 4)
             try:
-                action = json.loads(
-                    str(raw)[str(raw).index("{"):str(raw).rindex("}") + 1])
+                action = parse_model_action(raw)
             except Exception:
                 transcript.append({"error": "unparseable model output",
                                    "raw": str(raw)[:500]})
+                if parse_retries < 1:
+                    parse_retries += 1
+                    parse_notice = (
+                        "\nPrevious output was truncated/unparseable; "
+                        "no operations were applied. Retry with a "
+                        "smaller batch (<=2 operations), concise "
+                        "reasons, batch lines or complete JSON only.")
+                    continue
                 paused = "unparseable_model_output"
                 break
+            parse_retries = 0
+            parse_notice = ""
             tool = action.get("tool")
             args = action.get("args") or {}
             reason = action.get("reason", "")
             if tool == "finish":
+                scoped = self._scoped_outstanding(
+                    batch_ids, selected_awaiting)
+                blockers = {
+                    k: v for k, v in scoped.items() if v}
+                # Reserved with no workflow system is visible
+                # resumable state, not a clean finish.
+                if blockers:
+                    finish_rejections += 1
+                    transcript.append({
+                        "tool": "finish", "args": args,
+                        "reason": reason,
+                        "result": {"error": "premature_finish",
+                                   "scoped_outstanding": scoped}})
+                    if finish_rejections >= 2:
+                        paused = "premature_finish"
+                        summary = args.get("summary", "")
+                        break
+                    continue
                 summary = args.get("summary", "")
                 transcript.append({"tool": "finish", "args": args,
                                    "reason": reason})
+                if total_unclustered > len(batch):
+                    paused = "batch_cap"
+                elif total_awaiting > len(selected_awaiting):
+                    paused = "pending_cap"
                 break
-            result = self.tools.call(tool, args)
-            # Keep transcript bounded: summaries, not full traces.
+            read_tools = {"counts", "list_cluster_summaries",
+                          "search_meaning", "search_keyword",
+                          "inspect_cluster", "inspect_observation",
+                          "prior_workflow_outcomes",
+                          "outstanding_work"}
+            read_key = None
+            if tool in read_tools:
+                read_key = (tool, json.dumps(args, sort_keys=True,
+                                             default=str))
+                if read_key in seen_reads:
+                    tool_result = {
+                        "error": "duplicate_read",
+                        "hint": "prior result already in context; "
+                                "batch, request different evidence, "
+                                "or finish"}
+                else:
+                    seen_reads.add(read_key)
+                    tool_result = self.tools.call(tool, args)
+            else:
+                seen_reads.clear()
+                tool_result = self.tools.call(tool, args)
+            if tool == "apply_consolidation" and isinstance(
+                    tool_result, dict):
+                receipts.extend(tool_result.get("receipts") or [])
             transcript.append({"tool": tool, "args": args,
                                "reason": reason,
-                               "result": _summarize_result(result)})
-        remaining = [oid for oid in batch_ids if not self.kg.db.execute(
-            "SELECT cluster_id FROM observations WHERE id=?",
-            (oid,)).fetchone()[0]]
-        return {"batch": batch_ids,
-                "deferred_unclustered": total_unclustered - len(batch),
-                "remaining_unclustered_in_batch": remaining,
-                "model_calls": model_calls,
-                "tool_calls": [{"tool": c["tool"], "args": c["args"]}
-                               for c in self.tools.calls],
-                "transcript": transcript,
-                "approx_tokens": approx_tokens,
-                "paused": paused, "summary": summary,
-                "playbook": self.playbook}
+                               "result": _summarize_result(tool_result)})
+        return result(paused, summary)
 
 
 def _summarize_result(result):
+    """Compact receipts/summaries; never replay verbose traces."""
     if isinstance(result, list):
+        if all(not isinstance(x, (dict, list)) for x in result):
+            return result[:20]
         return {"count": len(result),
-                "items": [_summarize_result(x) for x in result[:10]]}
+                "items": [_summarize_result(x) for x in result[:10]],
+                "complete": len(result) <= 10}
     if isinstance(result, dict):
         keep = {}
         for k, v in result.items():
             if k in ("embedding", "payload", "events",
-                     "observations", "prior_workflow_outcomes"):
-                if k == "observations":
-                    keep["observation_ids"] = [o.get("id") for o in v]
+                     "prior_workflow_outcomes", "playbook"):
+                continue
+            if k == "observations" and isinstance(v, list):
+                keep["observation_ids"] = [
+                    o.get("id") if isinstance(o, dict) else o
+                    for o in v]
+                continue
+            if k == "items" and isinstance(v, list):
+                keep[k] = [{
+                    kk: x.get(kk) for kk in (
+                        "id", "summary", "status", "decision_state",
+                        "dispatch_decision", "workflow_state",
+                        "reinforcement", "distinct_authors",
+                        "member_observation_ids", "similarity",
+                        "keyword_overlap")
+                    if isinstance(x, dict) and x.get(kk) is not None}
+                    for x in v[:10]]
+                continue
+            if k == "receipts" and isinstance(v, list):
+                keep[k] = [{
+                    kk: r.get(kk) for kk in (
+                        "op_id", "index", "kind", "ref", "status",
+                        "cluster_id", "observation_ids", "decision",
+                        "workflow_id", "epoch", "error")
+                    if r.get(kk) is not None} for r in v]
                 continue
             keep[k] = _summarize_result(v) if isinstance(
-                v, (dict, list)) else v
+                v, (dict, list)) else (
+                    v[:500] if isinstance(v, str) else v)
         return keep
     return result

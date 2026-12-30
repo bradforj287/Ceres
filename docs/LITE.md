@@ -51,7 +51,7 @@ project the old shape. It is never source of truth.
 
 ## Work is candidate work for the workflow system
 
-Design context (the maintainer, 2026-12-29): an existing generic workflow system
+Design context (2026-12-29): an existing generic workflow system
 is assumed. It dispatches agents, is evidence-based (agents
 collect evidence/rationale), a certifier agent double-checks, and it
 handles work decided against as well as rollouts — even a permanent
@@ -120,7 +120,7 @@ reads it") is what blocks or recalls the candidate.
 
 ## Arbitrary observations first
 
-Design priority (the maintainer, 2026-12-29): arbitrary agent observations are
+Design priority (2026-12-29): arbitrary agent observations are
 the hard problem; structured predicates/types must not be the
 load-bearing equivalence mechanism. If arbitrary observations work,
 structured enhancements can be layered later; the converse position
@@ -165,13 +165,13 @@ is wrong. Concretely:
 
 ## Nature / stigmergy lens
 
-Guiding principle (the maintainer, 2026-12-29): think about how nature solves
+Guiding principle (2026-12-29): think about how nature solves
 distributed coordination — ant/bee colonies, stigmergy, local traces,
 reinforcement/decay, thresholds/quorum, emergent coordination — and
 evolve toward the most efficient, compact fundamental components.
 Full Ceres growing complicated is a warning sign, not a feature.
 
-Assumed already existing: the maintainer's structured agentic workflow system
+Assumed already existing: a structured agentic workflow system
 dispatches high-thinking investigators, double/triple-checks, creates
 diffs/PRs, lands code. Ceres must not rebuild that. The missing
 piece is the organic front end: agents write down arbitrary
@@ -395,7 +395,7 @@ immutable observation IDs; lookalikes never merge on similarity.
 
 ## Evaluation
 
-All final evidence LocalModel (local) + BGE-M3 on the Mac mini,
+All final evidence Local model (local) + BGE-M3 on the local machine,
 2026-12-29, unless labeled stub. Full Ceres numbers are the prior
 reference implementation on identical scenarios.
 
@@ -415,10 +415,10 @@ reference implementation on identical scenarios.
 
 - Full Ceres: 33/33, 82 calls (judge 60, splitter 13, triage 1,
   miner 8).
-- Lite v1 LocalModel: 30/33, 134 calls — judge 112 (uncached work-
+- Lite v1 Local model: 30/33, 134 calls — judge 112 (uncached work-
   fuzzy lane re-judging every sweep), day-75 migration blocked by
   judge-called contradiction.
-- Lite v2 LocalModel: 29/33, 89 calls (judge 52, splitter 17,
+- Lite v2 Local model: 29/33, 89 calls (judge 52, splitter 17,
   proposal 20) — temporal guard + verdict cache fixed economics;
   mined-precondition justification bug blocked day-16/75 unblocking;
   ungated proposal calls cost 20 vs full miner 8.
@@ -426,7 +426,7 @@ reference implementation on identical scenarios.
   removal justification and satisfies preconditions even if
   attached; proposal threshold is dirty + no open candidate (new
   traces reinforce the existing cluster).
-- Lite v3 LocalModel: **33/33, 70 calls** (judge 48, splitter
+- Lite v3 Local model: **33/33, 70 calls** (judge 48, splitter
   17, proposal 5) vs full Ceres 33/33, 82 — same checkpoints,
   fewer calls, one consolidator instead of four roles.
 - Lite stub/hash: 33/33, 37 calls (plumbing only).
@@ -435,7 +435,7 @@ reference implementation on identical scenarios.
 
 - Full Ceres V4: clean; sweep-1 34 judge calls; triage 6/7;
   miner 6 proposals → 3 created; JK-2005 completed, tests 4/4.
-- Lite LocalModel: 49 total model calls (consolidate-1 judge 26,
+- Lite Local model: 49 total model calls (consolidate-1 judge 26,
   splitter 12, proposal 7; consolidate-2 zero calls — idempotent;
   working agent completed JK-2005, tests 4/4; consolidate-3
   1 splitter call). 8 work items, 41 observations, 10 entities.
@@ -475,7 +475,7 @@ consolidation, dispatch judgment with rationale, dummy workflow
 system (`poc/lite/dummy_workflow.py`: client_id = cluster GUID +
 epoch, states open/completed[done|no_action]/not_yet, idempotent
 creation), query API. Stub run: 2 candidates dispatched and
-completed/done, idempotent retries verified. LocalModel/BGE-M3 run:
+completed/done, idempotent retries verified. Local model/BGE-M3 run:
 paraphrase traces merged (reinforcement 2, 2 authors), 5 clusters,
 2 dispatched/completed, idempotent retries verified; note
 `search_clusters('legacy_status_code unused')` ranked keep-claim
@@ -518,7 +518,7 @@ Use a **strong consolidator agent**, not a cheap judge (the maintainer,
 2026-12-29). Consolidation runs infrequently and work is bounded to
 unclustered/new observations plus dirty clusters, so inference cost
 is amortized over the whole observation stream while clustering and
-dispatch quality determine everything downstream. LocalModel (local,
+dispatch quality determine everything downstream. Local model (local,
 low effort) is fine for this POC and already reaches 29/30 pair
 accuracy and 33/33 longitudinal; medium/high effort and stronger
 hosted agents are drop-in replacements behind the same judge/
@@ -527,7 +527,7 @@ low|medium|high` (results in evaluation notes); quality/cost/
 latency tradeoff favors strength because the pass is rare and
 bounded, and false merges are the expensive error.
 
-## Realistic-codebase trial (LocalModel explorers, real code)
+## Realistic-codebase trial (Local model explorers, real code)
 
 Four explorer agents got random task framings and random file subsets of a
 real ~59MB JavaScript bridge codebase on the local machine (excluded:
@@ -720,3 +720,110 @@ the judge it was given (server had to restart for later arms); a single
 disposition (bounded batches of 8 with repeated passes fixed it);
 full-transcript prompts grew quadratically (compact action log + recent
 results only).
+
+## Batch action and recovery (2026-12-29, Astra P0 round)
+
+The agentic consolidator remains primary. One model turn may request
+information, apply one operation, or submit `apply_consolidation([...])`
+with several independent create/join/preserve-competing/update-summary/
+dispatch/defer decisions. Local refs resolve to durable cluster IDs in
+code; a failed create blocks dependent operations; eligibility, scoped
+batch membership, conflicting assignments, required reasons, and workflow
+state are validated before commit. Every operation has a stable receipt
+identity persisted in `consolidation_operations`; receipts report
+applied / already_applied / rejected / pending with resolved IDs.
+Duplicate submission never replays a side effect. Dispatch reservations
+commit locally before any external workflow call and reuse the
+cluster-owned epoch/idempotency key after interruption. The
+single-action loop remains available (`batching=False`) as comparison
+mode with identical recovery logic.
+
+Recovery is durable state, not transcript memory. Clusters carry
+`decision_state` (`awaiting|decided|reserved|dispatched`),
+`decision_evidence_hash`, and `decision_pending_since`. Joining new
+evidence to a decided cluster returns it to awaiting judgment; deliberate
+deferrals persist until new evidence. Each invocation reconciles
+reserved dispatches first (same key, zero model calls), then selects a
+bounded unclustered batch plus bounded awaiting-judgment clusters, even
+when the unclustered queue is empty. `finish` is validated against
+scoped outstanding work (remaining selected observations, awaiting
+clusters, reserved dispatches); premature finish is rejected with
+pending counts, and bounds/malformed output pause with a specific reason
+and durable pending state. An idle invocation uses zero model calls.
+
+Retrieval results are compact envelopes
+`{total, returned, next_cursor, complete, items}` with short summaries,
+independent support, and workflow/decision status; details expand on
+demand via inspect tools. Truncated results never imply completeness.
+Prompts carry remaining observations, scoped awaiting summaries, compact
+receipts/action log, and outstanding counts rather than replaying verbose
+tool results.
+
+### Fair frozen rerun and recommendation (2026-12-30)
+
+The identical 31 frozen observations (SHA-256
+`f87c26d3492ff1183ae5e7c8f03adefbe49b07feabf29c5e1555c68db6869574`)
+were rerun with recognition scored separately from prioritization.
+Deferred and pending clusters are included in recognition. The
+reference labels are the frozen prior model-generated set, so scores
+are model agreement, not independent human ground truth. Full
+sanitized evidence, per-issue rows, pass pause reasons, tool counts,
+token breakdowns, and disclosed failed iterations are in
+`poc/lite/results-batching-recovery.json`.
+
+| Arm | Candidates | Recognized /23 | Misses | Duplicates | Decisions | Gold dispatched | Calls | Tokens | Tokens/recognized |
+|---|---:|---:|---:|---:|---|---:|---:|---:|---:|
+| Raw one prompt | 23 | 23 | 0 | 0 | no dispatch policy | n/a | 1 | 7,082 | 307.9 |
+| Fixed pipeline | 30 | 23 | 0 | 7 | 15 ready, 15 recognized/no candidate | 0 | 56 recorded* | 42,597 | 1,852.0 |
+| Single-action cap 8, recovery, batching disabled | 28 | 23 | 0 | 5 | 26 dispatched, 2 deferred | 21 | 135 | 513,161 | 22,311.3 |
+| Batch cap 8 | 23 | 23 | 0 | 0 | 20 dispatched, 3 deferred | 20 | 136 | 398,076 | 17,307.7 |
+| Batch all 31 | 23 | 23 | 0 | 0 | 21 dispatched, 2 deferred | 21 | 83 | 296,277 | 12,881.6 |
+| Batch cap 8 repeat | 26 | 23 | 0 | 3 | 24 dispatched, 2 deferred | 21 | 104 | 337,350 | 14,667.4 |
+
+\* Pipeline usage records `calls=56` while its judge/splitter (43)
+and proposal (14) subcounts sum to 57. The inconsistency is preserved
+in the evidence file; token accounting is marked complete.
+
+No arm produced a false merge or collapsed competing claim in the
+final rerun. Batching therefore preserved recognition and decision
+quality in the final protocol, and batch-all-31 reduced calls by
+39% and tokens by 42% versus corrected single-action. Batch cap 8
+was not reliably cheaper in calls because repeated context and read
+tools dominate; completion tokens are a small fraction. Raw review
+remains overwhelmingly cheaper when all observations fit one context.
+The largest remaining cost is repeated prompt context across model
+turns. The next question is many days and more history than fits in
+context, not a model change based on this round.
+
+The path to the final protocol matters. JSON batch operations
+repeatedly truncated with the local model: early batch arms
+recognized only 6/23, 16/23, 9/23, or 0/23 depending on run, with
+durable pending state but incomplete work. Compact operations,
+pending-decisions-first scheduling, a line protocol for batch turns
+(`create|ref|O1,O2|summary|reason`, etc.), and a duplicate-read
+guard fixed completion without weakening receipts, validation, or
+recovery. All failed iterations are disclosed in the evidence file.
+
+The original eight apparent agentic misses are accounted as a
+scoring/recovery artifact: corrected export includes deferred and
+pending clusters, and every final agentic arm recognizes 23/23. The
+exact identities of the original eight are unrecoverable because the
+original report did not retain candidate-to-reference mapping; they
+are marked unknown rather than reconstructed.
+
+Runner identification: restart/recovery tests exercise
+`AgenticConsolidator` directly; acceptance fixtures exercise the
+agentic runner with scripted and local-model action selection;
+longitudinal and planted-codebase simulations exercise the Lite
+pipeline consolidator unless explicitly labeled agentic. The frozen
+trial's single/batch arms exercise `AgenticConsolidator`; raw and
+pipeline arms are comparison baselines.
+
+Standing local-model simulations after the batching/recovery changes:
+agentic acceptance fixtures all checks pass (small 6 model calls;
+large 11 model calls, buried match found, opposing claim preserved,
+singleton dispatched, weak signal deferred); longitudinal 33/33
+checkpoints, 75 model calls (Lite pipeline runner); planted-codebase
+full simulation completed with 45 model calls, working-agent removal
+tests passing (Lite pipeline runner). Local model server was verified
+stopped afterward.

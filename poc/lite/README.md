@@ -1,7 +1,7 @@
 # Ceres Lite (`poc/lite/`)
 
 Same repo as full Ceres, new clearly separated folder — not a new
-repo (the maintainer, 2026-12-29). Rationale: Lite is evaluated *against* full
+repo (2026-12-29). Rationale: Lite is evaluated *against* full
 Ceres on identical scenarios, sharing the judge, embedder, planted
 codebase, longitudinal simulation, and external-trial harness in
 `poc/`. A separate repo would fork that evidence base; a root-level
@@ -34,6 +34,7 @@ Design: `docs/LITE-DESIGN.md` (stigmergic core) and
 | `agentic.py` | **Primary path:** fully agentic consolidator, playbook + tools, cluster-owned dispatch reservation |
 | `agentic_eval.py` | Acceptance fixtures: agent-selected retrieval/dispatch/defer |
 | `taskd_trial.py` | Overlapping-observer realistic trial, raw/pipeline/agentic replay, blind review |
+| `results-batching-recovery.json` | Sanitized batching/recovery evidence: manifest, old vs fair rerun, per-issue rows, failures, token breakdown |
 | `demo.py` | Agentic demo (`--path pipeline` for baseline) |
 | `longitudinal.py` | 90-day / 33-checkpoint sim, Lite swapped in |
 | `full_sim.py` | Standing planted-codebase full simulation, Lite |
@@ -45,3 +46,13 @@ Design: `docs/LITE-DESIGN.md` (stigmergic core) and
 Run from repo root, e.g.
 `python3 poc/lite/longitudinal.py --out /tmp/lite-long`,
 `python3 poc/lite/arbitrary_eval.py --judge local`.
+
+
+Batching/recovery reproduction (private frozen inputs identified by
+SHA-256 in the evidence manifest):
+
+```bash
+python3 -m unittest poc.tests.test_lite
+python3 poc/lite/agentic_eval.py --judge scripted
+python3 poc/lite/taskd_trial.py   --observations <frozen-observations.json>   --gold-file <prior-report.json>   --out <out-dir> --judge local --model BAAI/bge-m3 --repeat-batch
+```

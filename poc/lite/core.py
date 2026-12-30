@@ -14,7 +14,7 @@ compatibility projection for the existing simulation harnesses and
 reports; it is derived from fields and is never source of truth.
 
 Work items are candidate work for a generic external workflow
-system (the maintainer, 2026-12-29): it dispatches agents, collects
+system (2026-12-29): it dispatches agents, collects
 evidence/rationale, a certifier double-checks, and it handles
 rejection and rollouts.  Ceres Lite is the stigmergic core only --
 observation traces, clustering/reinforcement/decay/thresholds,
@@ -105,6 +105,8 @@ CREATE TABLE IF NOT EXISTS clusters(
   dispatch_reserved_epoch INTEGER, dispatch_reserved_key TEXT,
   dispatch_reserved_at TEXT, dispatch_decision TEXT,
   dispatch_decision_reason TEXT, dispatch_decided_at TEXT,
+  decision_state TEXT DEFAULT 'awaiting',
+  decision_evidence_hash TEXT, decision_pending_since TEXT,
   outcome_at TEXT,
   outcome_reason TEXT, created_at TEXT, updated_at TEXT);
 CREATE TABLE IF NOT EXISTS judge_cache(
@@ -112,6 +114,10 @@ CREATE TABLE IF NOT EXISTS judge_cache(
   verdict TEXT, confidence REAL, judge TEXT, raw TEXT,
   latency_s REAL, created_at TEXT,
   attempts INTEGER DEFAULT 1, last_attempt TEXT);
+CREATE TABLE IF NOT EXISTS consolidation_operations(
+  op_id TEXT PRIMARY KEY, batch_id TEXT, op_index INTEGER,
+  kind TEXT, payload_json TEXT, status TEXT, result_json TEXT,
+  created_at TEXT, updated_at TEXT);
 CREATE TABLE IF NOT EXISTS consolidation_state(
   entity_id TEXT PRIMARY KEY, obs_hash TEXT, generation INTEGER,
   last_run TEXT);
@@ -205,7 +211,7 @@ class LiteKG:
     OPEN_WORK_STATUSES = ("proposed", "ready", "blocked", "claimed")
     # Simple TTL/cooldown decay, POC defaults -- not tuned values.
     # A final implementer can go fancy; no continuous strength math
-    # unless simulation proves it needed (the maintainer, 2026-12-29).
+    # unless simulation proves it needed (2026-12-29).
     DECAY_PARAMS = {
         "cluster_ttl_days": 90,        # expire if not reinforced
         "dropped_cooldown_days": 30,   # fixed, no backoff in POC
@@ -235,7 +241,7 @@ class LiteKG:
         if "linked_id" not in ocols:
             self.db.execute(
                 "ALTER TABLE observations ADD COLUMN linked_id TEXT")
-        # Optional unique linked identifier (the maintainer, 2026-12-29):
+        # Optional unique linked identifier (2026-12-29):
         # structured workflows (e.g. knob removal) generate linked
         # observations and manage them by linked_id.  Unique-enforced;
         # NULLs (arbitrary observations) never collide.  Simple layer
@@ -274,6 +280,26 @@ class LiteKG:
             self.db.execute(
                 "ALTER TABLE clusters ADD COLUMN "
                 "dispatch_reserved_epoch INTEGER")
+        for col in ("decision_state", "decision_evidence_hash",
+                    "decision_pending_since"):
+            if col not in ccols:
+                self.db.execute(
+                    f"ALTER TABLE clusters ADD COLUMN {col} TEXT")
+        self.db.execute(
+            "CREATE TABLE IF NOT EXISTS consolidation_operations("
+            "op_id TEXT PRIMARY KEY, batch_id TEXT, op_index INTEGER,"
+            "kind TEXT, payload_json TEXT, status TEXT, result_json TEXT,"
+            "created_at TEXT, updated_at TEXT)")
+        # Backfill durable pending-decision state for pre-existing rows:
+        # decided/open/reserved clusters are not awaiting judgment.
+        self.db.execute(
+            "UPDATE clusters SET decision_state=CASE "
+            "WHEN dispatch_reserved_key IS NOT NULL THEN 'reserved' "
+            "WHEN workflow_state IN ('open','not_yet') THEN 'dispatched' "
+            "WHEN dispatch_decision IS NOT NULL THEN 'decided' "
+            "WHEN status IN ('completed','dropped','expired') "
+            "THEN 'decided' ELSE 'awaiting' END "
+            "WHERE decision_state IS NULL")
         if "drop_count" not in ccols:
             self.db.execute(
                 "ALTER TABLE clusters ADD COLUMN drop_count "
@@ -448,7 +474,7 @@ class LiteKG:
 
     # -- observations ----------------------------------------------------
     def observe(self, id, text, author, author_kind="agent",
-                # LOCK IN (the maintainer, 2026-12-29): observation-writing
+                # LOCK IN (2026-12-29): observation-writing
                 # agents write purely from codebase/system-of-record
                 # reality.  They must NOT read the observation/cluster
                 # database or base observations on other agents'
@@ -1098,7 +1124,7 @@ class LiteKG:
         reinforcement, severity, evidence, freshness, area traffic,
         competing observations, prior outcomes/cooldown, budget.
         It is an audit trail, not certification evidence.
-        Cluster model (the maintainer, 2026-12-29): the work row is the cluster
+        Cluster model (2026-12-29): the work row is the cluster
         record.  At most one open workflow per cluster
         (atomic claim + deterministic identity).  The cluster records
         the workflow unique ID, dispatch state/epoch, and
@@ -1156,7 +1182,7 @@ class LiteKG:
         if row["cluster_id"]:
             self.db.execute(
                 "UPDATE clusters SET status='dispatched',"
-                "workflow_state='open',"
+                "decision_state='dispatched',workflow_state='open',"
                 "workflow_id=?,dispatch_epoch=?,"
                 "idempotency_key=?,work_id=?,updated_at=? WHERE id=?",
                 (external_workflow_id, epoch, idem, work_id, at,
@@ -1169,7 +1195,7 @@ class LiteKG:
                                 next_review_at=None, disposition=None):
         """Workflow outcome callback/poll (generic contract).
 
-        Workflow states (the maintainer, 2026-12-29): open (still working),
+        Workflow states (2026-12-29): open (still working),
         completed (investigation finished), not_yet (legitimate work
         but wait for something else).  Completed carries a
         disposition: done (work was done; longer suppression) or
@@ -1209,6 +1235,7 @@ class LiteKG:
             if row["cluster_id"]:
                 self.db.execute(
                     "UPDATE clusters SET status='dispatched',"
+                    "decision_state='dispatched',"
                     "workflow_state='not_yet',"
                     "next_review_at=?,outcome_reason=?,outcome_at=?,"
                     "updated_at=? WHERE id=?",
@@ -1227,6 +1254,7 @@ class LiteKG:
             if row["cluster_id"]:
                 self.db.execute(
                     "UPDATE clusters SET status='completed',"
+                    "decision_state='decided',"
                     "workflow_state='completed',disposition='done',"
                     "outcome_reason=?,outcome_at=?,updated_at=? WHERE id=?",
                     (reason, at, at, row["cluster_id"]))
@@ -1261,7 +1289,7 @@ class LiteKG:
                     {"reason": reason, "evidence": evidence or {}})
         if row["cluster_id"]:
             self.db.execute(
-                "UPDATE clusters SET status='dropped',"
+                "UPDATE clusters SET status='dropped',decision_state='decided',"
                 "workflow_state='completed',disposition='no_action',"
                 "outcome_reason=?,outcome_at=?,drop_count=?,"
                 "cooldown_until=(SELECT cooldown_until FROM work_items "
@@ -1363,7 +1391,7 @@ class LiteKG:
 
     def ensure_clusters(self, ttl_days=None, only_observation_ids=None):
         ttl_days = ttl_days or self.decay["cluster_ttl_days"]
-        """Thin formal cluster rows (the maintainer, 2026-12-29): a cluster is
+        """Thin formal cluster rows (2026-12-29): a cluster is
         not merely emergent linked observations.  Each active claim
         anchors a cluster row holding representative text/embedding,
         reinforcement, TTL/expiry, status, and the workflow system dispatch
@@ -2251,7 +2279,7 @@ class Consolidator:
                                    other_id=earlier["id"],
                                    judge_verdict=verdict)
                     verdict = "related"
-            # Bias false splits over false merges (the maintainer, 2026-12-29):
+            # Bias false splits over false merges (2026-12-29):
             # a low-confidence duplicate verdict keeps both claims.
             if verdict == "duplicate" and not exact and \
                     (v.get("confidence") or 0) < 0.8:
@@ -2430,7 +2458,7 @@ class Consolidator:
             obs = self._active_obs(e["id"])
             if not obs:
                 continue
-            # Arbitrary-observation-first (the maintainer, 2026-12-29): no
+            # Arbitrary-observation-first (2026-12-29): no
             # keyword/structured-signal gate on candidate generation.
             # Threshold is stigmergic, not lexical: a dirty entity
             # with live observations and no open candidate gets one

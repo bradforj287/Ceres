@@ -42,32 +42,47 @@ def seed(kg):
           f"workflow_linked={chain['workflow']['linked']} "
           f"rerun already_inserted={rerun['already_inserted']} "
           f"existing={rerun['id']}")
+    return linked["cluster_id"]
 
-def scripted_demo_model():
-    actions = [
-        {"tool": "counts", "args": {}, "reason": "assess volume before choosing retrieval"},
-        {"tool": "list_cluster_summaries", "args": {}, "reason": "few clusters; read summaries together"},
-        {"tool": "create_cluster", "args": {"observation_id": "obs:1", "summary": "legacy_status_code appears unread", "reason": "first trace"}, "reason": "new signal"},
-    ]
-    class Dynamic(ScriptedModel):
-        def __call__(self, prompt):
-            if self.actions:
-                return super().__call__(prompt)
-            seg = prompt.split('"tool": "create_cluster"', 1)[-1]
-            m = re.findall(r"cluster:[0-9a-f-]{36}", seg)
-            cid = m[0] if m else None
-            step = getattr(self, "_step", 0); self._step = step + 1
-            seq = [
-                {"tool": "join_cluster", "args": {"observation_id": "obs:2", "cluster_id": cid, "reason": "paraphrase, independent author"}, "reason": "same issue, agreeing"},
-                {"tool": "create_cluster", "args": {"observation_id": "obs:3", "summary": "KDTreeImpl is dead code", "reason": "distinct signal"}, "reason": "new signal"},
-                {"tool": "create_cluster", "args": {"observation_id": "obs:4", "summary": "JK-3003 is permanent, do not remove", "reason": "keep claim preserved"}, "reason": "normative keep signal"},
-                {"tool": "create_cluster", "args": {"observation_id": "obs:5", "summary": "settings icon slightly misaligned", "reason": "weak cosmetic"}, "reason": "new weak signal"},
-                {"tool": "prior_workflow_outcomes", "args": {"cluster_id": cid}, "reason": "check existing investigation before dispatch"},
-                {"tool": "dispatch", "args": {"cluster_id": cid, "title": "Investigate removing legacy_status_code", "rationale": "two independent traces agree flag is unread; concrete removal candidate, no prior workflow"}, "reason": "merits workflow slot now"},
-                {"tool": "finish", "args": {"summary": "clustered batch; dispatched unread-flag cluster; keep/cosmetic left undispatched"}, "reason": "batch complete"},
-            ]
-            return json.dumps(seq[step]) if step < len(seq) else json.dumps({"tool": "finish", "args": {"summary": "done"}, "reason": "complete"})
-    return Dynamic(actions)
+def scripted_demo_model(linked_cluster_id):
+    return ScriptedModel([
+        {"tool": "counts", "args": {}, "reason": "assess volume"},
+        {"tool": "list_cluster_summaries", "args": {},
+         "reason": "few clusters; read summaries together"},
+        {"tool": "apply_consolidation", "args": {
+            "batch_id": "demo-batch-1", "operations": [
+                {"kind": "create", "ref": "legacy",
+                 "observations": ["obs:1", "obs:2"],
+                 "summary": "legacy_status_code appears unread",
+                 "reason": "two independent agreeing traces"},
+                {"kind": "dispatch", "target": "legacy",
+                 "title": "Investigate removing legacy_status_code",
+                 "reason": "concrete removal candidate, no prior workflow"},
+                {"kind": "create", "ref": "kdtree",
+                 "observations": ["obs:3"],
+                 "summary": "KDTreeImpl is dead code",
+                 "reason": "distinct signal"},
+                {"kind": "dispatch", "target": "kdtree",
+                 "title": "Investigate removing KDTreeImpl",
+                 "reason": "concrete dead-code claim"},
+                {"kind": "create", "ref": "keep",
+                 "observations": ["obs:4"],
+                 "summary": "JK-3003 is permanent, do not remove",
+                 "reason": "keep claim preserved separately"},
+                {"kind": "defer", "target": "keep",
+                 "reason": "permanent keep claim; no removal dispatch"},
+                {"kind": "create", "ref": "cosmetic",
+                 "observations": ["obs:5"],
+                 "summary": "settings icon slightly misaligned",
+                 "reason": "weak cosmetic signal"},
+                {"kind": "defer", "target": "cosmetic",
+                 "reason": "cosmetic, does not merit workflow slot"},
+                {"kind": "defer", "target": linked_cluster_id,
+                 "reason": "linked knob candidate awaits structured flow"},
+            ]}, "reason": "straightforward cases decided in one batch"},
+        {"tool": "finish", "args": {"summary": "batch complete"},
+         "reason": "all scoped clusters decided"},
+    ])
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
@@ -80,7 +95,7 @@ def main(argv=None):
     os.makedirs(out, exist_ok=True)
     kg = lite.LiteKG(os.path.join(out, "lite.db"), kgmod.get_embedder(args.model))
     kg.set_clock("2027-01-01T12:00:00+00:00")
-    seed(kg)
+    linked_cluster_id = seed(kg)
     workflow = DummyWorkflowSystem(); outcomes = []
     if args.path == "pipeline":
         summary = lite.Consolidator(kg, kgmod.get_judge(args.judge), today="2027-01-01").run()
@@ -96,11 +111,11 @@ def main(argv=None):
             from _common import local_ask
             judge = kgmod.get_judge("local"); judge.start()
             try:
-                result = AgenticConsolidator(kg, lambda p: local_ask(p, max_tokens=700), workflow_system=workflow, max_unclustered=20).run()
+                result = AgenticConsolidator(kg, lambda p: local_ask(p, max_tokens=1400), workflow_system=workflow, max_unclustered=20).run()
             finally:
                 judge.close()
         else:
-            result = AgenticConsolidator(kg, scripted_demo_model(), workflow_system=workflow, max_unclustered=20).run()
+            result = AgenticConsolidator(kg, scripted_demo_model(linked_cluster_id), workflow_system=workflow, max_unclustered=20).run()
         print(f"agentic consolidator: model_calls={result['model_calls']} tool_calls={[c['tool'] for c in result['tool_calls']]}")
         for c in kg.list_clusters(limit=50):
             print(f"  cluster {c['id']} status={c['status']} workflow={c['workflow_state']} decision={c['dispatch_decision']} rep={c['representative_text'][:60]!r}")

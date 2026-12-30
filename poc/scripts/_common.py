@@ -12,14 +12,13 @@ POC = os.path.dirname(HERE)
 sys.path.insert(0, POC)
 os.environ.setdefault("HF_HOME", os.path.join(
     POC, "..", "constellation-lab", ".hf-cache"))
+os.environ.setdefault("HF_HUB_OFFLINE", "1")
 
 import kg as kgmod  # noqa: E402
 
 DEFAULT_DB = os.path.join(POC, "testcodebase", "results", "test.db")
 DEFAULT_CODEBASE = os.path.join(POC, "testcodebase")
-BASE = os.environ.get("CERES_LLM_BASE_URL",
-                      "http://127.0.0.1:11434/v1").rstrip("/")
-LLM_MODEL = os.environ.get("CERES_LLM_MODEL", "llama3.1")
+BASE = "http://127.0.0.1:8000/v1"
 
 
 def parser(description):
@@ -36,17 +35,13 @@ def open_kg(args):
     return kgmod.KG(args.db, kgmod.get_embedder(args.model))
 
 
-def llm_ask(prompt, max_tokens=1800):
+def local_ask(prompt, max_tokens=1800):
     body = json.dumps({
-        "model": LLM_MODEL,
+        "model": "local-model",
         "messages": [{"role": "user", "content": prompt}],
-        "max_tokens": max_tokens}).encode()
-    headers = {"Content-Type": "application/json"}
-    key = os.environ.get("CERES_LLM_API_KEY")
-    if key:
-        headers["Authorization"] = f"Bearer {key}"
+        "reasoning_effort": "low", "temperature": 0, "max_tokens": max_tokens}).encode()
     req = urllib.request.Request(BASE + "/chat/completions", data=body,
-                                 headers=headers)
+                                 headers={"Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=600) as r:
             return json.load(r)["choices"][0]["message"].get("content") or ""
@@ -62,10 +57,8 @@ def llm_ask(prompt, max_tokens=1800):
             f"model endpoint protocol error: {e!r}") from e
 
 
-class LLMSession:
-    """Check the configured LLM endpoint is reachable (you run the
-    server: Ollama / llama.cpp / vLLM locally, or a cheap remote
-    model). Configure via CERES_LLM_BASE_URL / CERES_LLM_MODEL."""
+class LocalModelServer:
+    """Start Local model if needed; shut down only if we started it."""
 
     def __enter__(self):
         self.judge = kgmod.LocalModelJudge()
