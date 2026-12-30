@@ -1,7 +1,31 @@
 # Ceres Lite
 
-Ceres Lite is a reference implementation for coordinating maintenance
-work discovered independently by many agents.
+Many agents notice maintenance issues while doing other work: dead
+code, stale flags, missing expiry, misleading comments, a helper
+nobody calls. If every agent immediately creates a task, the result
+is duplicates and noise. If observations are discarded, independent
+rediscovery never becomes evidence.
+
+Ceres Lite is the middle layer. It preserves cheap observations and
+lets independent rediscovery guide which issues reach a generic
+workflow system for investigation and execution.
+
+## Core objects
+
+Only two objects are domain concepts:
+
+- **Observation** — a trace of something an agent or external
+  producer noticed in the codebase or another authoritative source.
+  The original report and its provenance are preserved.
+- **Cluster** — the identity of one accumulating maintenance signal
+  during one active lifetime. A cluster groups observations, carries
+  their support, and tracks workflow ownership.
+
+Decisions are the consolidator's agent interface, not a third domain
+object. Dispatch epochs belong to workflow integration. The three
+supporting tables—dispatch attempts, consolidation-operation
+receipts, and audit events—are explained in one place in the
+[database guide](docs/DATABASE.md#five-tables-two-concepts-three-operational-records).
 
 **The consolidator consolidates active clusters only.** Once a
 cluster expires, it is invisible to the consolidator, cannot be
@@ -10,55 +34,84 @@ returns, it starts as a fresh observation and cluster identity.
 Expired rows remain only for explicit archive/audit review outside
 the consolidator tools.
 
-Agents notice issues while doing other work: dead code, stale flags,
-missing expiry, misleading comments, a helper nobody calls. If every
-agent immediately creates a task, the result is duplicates and noise.
-If observations are discarded, independent rediscovery never becomes
-evidence. Ceres Lite keeps the middle layer:
+Terminal example: evidence and dispatch on January 1, closed
+`no_action` January 5 remains matchable during cooldown, expires
+April 1 if no fresh evidence arrives, and a May 10 report of the
+same issue creates a new cluster whose first dispatch is epoch 1.
+The old ID does not return.
 
-```text
-independent agents
-  │  cheap, arbitrary, write-only observations
-  ▼
-Ceres Lite store ──► agentic consolidator
-  ▲                    │ clusters paraphrases
-  │                    │ keeps opposing claims separate
-  │                    │ dispatches or defers with rationale
-  │                    ▼
-workflow outcomes ◄── generic workflow system
-                       investigates, certifies, executes
+## Biological model
+
+| Biological inspiration | How Ceres Lite applies it |
+|---|---|
+| Individual organisms | Independent observers report what they encounter without consulting earlier reports. |
+| Pheromone traces | Agents leave inexpensive observations in a shared environment. |
+| Accumulating signals | The consolidator groups matching observations into clusters. |
+| Reinforcement | Independent corroboration strengthens a signal. Repeated reports from the same source deserve less weight. |
+| Evaporation | Unreinforced signals expire once workflow protections end. |
+| Collective response | The consolidator selects work. The workflow system investigates and acts. |
+
+The analogy ends at consolidation. Discovery is distributed, while a
+strong agent periodically consolidates the traces. Once a signal
+expires, the consolidator loses access to it permanently; audit
+readers retain the historical record.
+
+## Architecture
+
+This is the authoritative architecture diagram. The
+[design](docs/DESIGN.md) explains the semantics and links back here.
+
+```mermaid
+flowchart LR
+    OBS["Independent observers"]
+    PROD["External producers"]
+    STORE["Ceres Lite store<br/>observations + clusters"]
+    CONS["Agentic consolidator<br/>active evidence only"]
+    EXEC["Executor<br/>validate, reserve, record"]
+    WF["Generic workflow system<br/>investigate + execute"]
+    INV["Workflow investigators"]
+    SRC["Codebase / authoritative sources"]
+
+    OBS -->|"write-only observations"| STORE
+    PROD -->|"write-only observations"| STORE
+    STORE -->|"active evidence"| CONS
+    CONS -->|"submit_decisions only"| EXEC
+    EXEC -->|"group, defer, receipts"| STORE
+    EXEC -->|"reserve epoch/key, then<br/>create workflow idempotently"| WF
+    WF -->|"open / not_yet / completed outcome"| STORE
+    WF --> INV
+    INV -->|"read / refresh active evidence"| STORE
+    INV -->|"verify facts"| SRC
 ```
+
+There is deliberately no database feedback path to observers. They
+report from the codebase or system of record, not from earlier
+observations.
 
 **Permanent design principle:** Ceres Lite stores observations,
 cluster membership, and the minimum operational state necessary for
 coordination. Semantic relationships between clusters are inferred by
 intelligence when needed. Additional persistent relationship types
 require explicit architectural justification and approval. This guard
-prevents reinventing a knowledge graph one feature at a time. The
-removed competing-claim link was architectural residue from the
-original graph design's `contradicts` edge, preserved during cleanup;
-keeping opposing claims separate does not require a persistent
-bidirectional relationship.
+prevents reinventing a knowledge graph one feature at a time.
 
 The consolidator is an agent, not a fixed pipeline. It receives a
-bounded batch and truthfully-labelled context, chooses whether
+bounded batch and truthfully labelled context, chooses whether
 retrieval is needed, groups observations, and submits structured
 decisions. `submit_decisions` is its only write action; every other
 tool is a read, and lower-level mutations stay inside the executor.
-Python enforces the durable invariants: identity, receipts,
-cooldowns, one open workflow per cluster, and recovery. A rejected
-operation leaves no partial change, and only eligible work can
-start: dispatch checks scope, active lifecycle, cooldown, and
-post-outcome recurrence at dispatch time. A reserved or live
-workflow protects its cluster from expiry; terminal clusters remain
-matchable through suppression, then expire at the later of the
-evidence and suppression deadlines.
+Invariants are enforced jointly by contract validation, executor
+eligibility checks, SQLite constraints/transactions, the one-pass
+scheduling assumption, and workflow-system idempotency.
 
-Terminal example: a signal dispatched January 1 and closed
-`no_action` January 5 remains matchable during cooldown, expires
-April 1 if no fresh evidence arrives, and a May 10 report of the
-same issue creates a new cluster whose first dispatch is epoch 1.
-The old ID does not return.
+## Reading order
+
+| Start here | Then follow the behavior into code |
+|---|---|
+| 1. [README](README.md) · purpose and overview | 5. [`poc/lite/contract.py`](poc/lite/contract.py) · playbook and tools |
+| 2. [docs/DESIGN.md](docs/DESIGN.md) · semantics | 6. [`poc/lite/core.py`](poc/lite/core.py) and [`poc/lite/agentic.py`](poc/lite/agentic.py) · execution |
+| 3. [docs/DATABASE.md](docs/DATABASE.md) · persistent state | 7. [`poc/tests/test_ceres_lite.py`](poc/tests/test_ceres_lite.py) · expected behavior |
+| 4. [docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md) · integration | 8. [docs/EVIDENCE.md](docs/EVIDENCE.md) · findings and limits |
 
 ## Quickstart (offline)
 
@@ -141,14 +194,14 @@ scaffolding, explicitly non-semantic.
 
 ## Documentation
 
-- [Design](docs/DESIGN.md) — concepts, invariants, active-only
-  lifecycle, and what Ceres Lite deliberately does not own.
+- [Design](docs/DESIGN.md) — semantics, agent interface, lifecycle,
+  concurrency model, invariants, and substitutions.
 - [Database](docs/DATABASE.md) — authoritative five-table schema,
   diagram, index catalog, data dictionary, lifecycle walkthrough,
   timestamps, transactions, and migration.
-- [Implementation guide](docs/IMPLEMENTATION.md) — code map, a
-  worked trace, restart/retry/expiry behavior, and what to replace
-  when porting.
+- [Implementation guide](docs/IMPLEMENTATION.md) — code map, one
+  bounded pass, worked trace, restart/retry/expiry behavior, and
+  what to replace when porting.
 - [Evidence and limits](docs/EVIDENCE.md) — measured results,
   scripted versus inference evidence, and open gaps.
 - [Coverage map](docs/COVERAGE-MAP.md) — accounting for the 134

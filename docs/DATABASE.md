@@ -23,76 +23,52 @@ history.
 | `consolidation_operations` | One durable operation receipt. | `op_id` identifies replay; `batch_id` groups a submission; receipt commits with its operation. |
 | `events` | One audit entry for a change. | `object_type` + `object_id` identify the subject; history remains after expiry. |
 
-```mermaid
-erDiagram
-    CLUSTERS ||--o{ OBSERVATIONS : "logical cluster_id"
-    CLUSTERS ||--o{ DISPATCHES : "logical cluster_id"
-    CLUSTERS ||--o{ EVENTS : "logical object_id if object_type=cluster"
-    OBSERVATIONS ||--o{ EVENTS : "logical object_id if object_type=observation"
-    DISPATCHES ||--o{ EVENTS : "logical object_id if object_type=dispatch"
+This is the authoritative database-schema diagram:
 
-    OBSERVATIONS {
-        text id PK
-        text cluster_id "nullable logical reference"
-        text external_namespace "nullable"
-        text external_link_id "nullable"
-        text status
-        text created_at
-        text confirmed_at
-    }
-    CLUSTERS {
-        text id PK
-        text guid UK
-        text status
-        text decision_state
-        text workflow_state
-        text expires_at
-        text expired_at
-    }
-    DISPATCHES {
-        text id PK
-        text cluster_id "logical reference"
-        int epoch
-        text idempotency_key UK
-        text workflow_state
-    }
-    CONSOLIDATION_OPERATIONS {
-        text op_id PK
-        text batch_id
-        int op_index
-        text status
-        text result_json
-    }
-    EVENTS {
-        int id PK
-        text object_type
-        text object_id "polymorphic logical reference"
-        text action
-        text ts
-    }
+```mermaid
+flowchart LR
+    OBS["observations<br/>id PK<br/>cluster_id nullable<br/>external key nullable"]
+    CLU["clusters<br/>id PK, guid UNIQUE<br/>status, decision_state<br/>workflow ownership, expiry"]
+    DIS["dispatches<br/>id PK<br/>cluster_id, epoch<br/>idempotency_key UNIQUE"]
+    OPS["consolidation_operations<br/>op_id PK<br/>batch_id, status<br/>durable receipt"]
+    EVT["events<br/>id PK<br/>object_type + object_id<br/>one conditional reference"]
+
+    OBS -->|"each observation: 0..1 cluster<br/>each cluster: 0..many members<br/>logical cluster_id"| CLU
+    DIS -->|"each dispatch: exactly 1 cluster<br/>each cluster: 0..many epochs<br/>logical cluster_id"| CLU
+    EVT -.->|"one conditional logical reference:<br/>object_type selects exactly one<br/>observation, cluster, or dispatch"| SUBJECT["audited subject"]
+    OPS -.->|"payload/result JSON may name a cluster<br/>for audit/replay; no cluster column"| CLU
 ```
 
-Cardinalities above are logical, not database-enforced foreign
-keys. The reference schema declares no `FOREIGN KEY` constraints;
-store transactions and invariants enforce assignment, ownership, and
-receipt atomicity. `consolidation_operations` intentionally has no
-cluster column: its payload/result JSON may name a cluster for audit
-and replay, but that is not a stored relationship and expired IDs in
-durable receipts are stripped from model-visible replay results.
+SQLite enforces the primary keys, `clusters.guid` uniqueness,
+`dispatches.idempotency_key` uniqueness,
+`UNIQUE(dispatches.cluster_id, dispatches.epoch)`, and the partial
+unique active-external-identity index. It does **not** enforce the
+logical references above with foreign keys.
+
+Store transactions and invariants enforce assignment, ownership, and
+receipt atomicity. Expired IDs in durable receipts are stripped from
+model-visible replay results. Architecture, bounded-pass, and
+cluster-lifetime diagrams live in the
+[README](../README.md#architecture),
+[implementation guide](IMPLEMENTATION.md#consolidator-loop), and
+[design](DESIGN.md#active-only-lifecycle-decay-suppression-and-recurrence)
+respectively; this page is authoritative only for schema.
 
 ## Active versus archive
 
 `status` alone is not the whole active definition. The store computes
 one active predicate from status, ownership, and deadlines:
 
-- a cluster with a reserved dispatch or live `open`/`not_yet`
-  workflow is active and cannot expire;
-- otherwise a cluster is active only before the later of its evidence
-  deadline (`expires_at`) and any terminal suppression deadline
+- a non-expired cluster with a reserved dispatch or live
+  `open`/`not_yet` workflow is active and cannot expire;
+- otherwise activity ends at the later of the effective evidence
+  deadline—the later of stored `expires_at` and latest member
+  evidence plus TTL—and any applicable terminal suppression deadline
   (`cooldown_until`);
-- a clustered observation is active only while its cluster is active;
+- a clustered observation is active only when its own status is
+  active and its cluster is active;
 - a pending unclustered observation is active only before
-  `confirmed_at + cluster TTL`.
+  `confirmed_at` (falling back to `created_at`) plus cluster TTL.
 
 At the deadline, expiry is already effective even if no sweep has
 recorded it. `expire_due()` records `status='expired'`,
@@ -315,7 +291,7 @@ its owning cluster, and event `object_id` names the audited object.
 | `op_index` | nullable | Operation position in submission. |
 | `kind` | nullable | Executor-internal `create`, `join`, `dispatch`, or `defer`. |
 | `payload_json` | nullable | Submitted operation payload for audit/retry. |
-| `status` | nullable | `pending`, `applied`, `already_applied`, or `rejected`. |
+| `status` | nullable | Stored `pending`, `applied`, or `rejected`; replay returns `already_applied` for an applied receipt. |
 | `result_json` | nullable | Durable receipt. Model-visible replay strips expired cluster/observation/workflow identity from receipts and the returned local-ref map; the durable row remains for audit/idempotence. |
 | `created_at`, `updated_at` | nullable | Receipt creation/update times. |
 
@@ -331,6 +307,18 @@ its owning cluster, and event `object_id` names the audited object.
 | `detail_json` | NOT NULL, `'{}'` | Structured audit detail, including effective expiry and member IDs. |
 
 ## Timestamp sources
+
+**Porting requirement:** normalize timestamps to UTC before ordering
+or comparing them. `14:00+02:00` and `12:00Z` are the same instant;
+neither qualifies as later evidence. The reference implementation
+parses offsets but does not consistently normalize stored timestamps
+to UTC, and some SQL/text ordering and comparison paths can therefore
+misorder mixed offsets. This is a flagged limitation for a separately
+authorized code fix, not a schema behavior to preserve. Until then,
+every supplied/stored timestamp—producer confirmation, store clock,
+workflow outcome/review, and filters—must use canonical UTC second
+precision (`YYYY-MM-DDTHH:MM:SS+00:00`); do not rely on naive,
+fractional, `Z`, or non-zero-offset normalization.
 
 - Evidence time is observation `confirmed_at`, falling back to
   `created_at` for ordinary/legacy rows without a confirmation. It
@@ -370,6 +358,11 @@ its owning cluster, and event `object_id` names the audited object.
 Each logical `submit_decisions` operation and its receipt commit
 together. A rejected operation leaves no partial assignment,
 reservation, or workflow; only its rejected receipt is durable.
+Receipt rows in the table above apply to `submit_decisions`;
+direct executor-internal calls do not create
+consolidation-operation receipts. Duplicate/older external delivery
+may still retire a due owner or repair an orphan before deciding not
+to refresh.
 
 ## Lifecycle walkthrough: one knob
 

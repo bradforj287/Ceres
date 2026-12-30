@@ -51,7 +51,7 @@ labels another mode; scripted rows are not inference.
 | Raw one-prompt comparator | Inference / model agreement | 23/23; 0 duplicates; 1 call; 7,082 tokens | No dispatch policy |
 | Small acceptance fixture | Inference | All checks pass; paraphrases grouped from complete summaries; zero semantic searches; 3 calls before cleanup, 2 calls in cleanup verification, 2 calls after opposing-link removal (hash embeddings) | Dispatched |
 | Large acceptance fixture | Inference | All checks pass; buried match found by retrieval; opposing claim kept in a separate ordinary cluster; singleton dispatched; repeated weak signal deferred; 5 calls before cleanup, 4 calls in cleanup verification (pre-change link behavior), 5 calls after link removal (hash embeddings) | Mixed dispatch/defer as designed |
-| Small/large acceptance fixtures | Scripted executor | All checks pass; small 2 scripted turns, large 10 scripted turns | As scripted |
+| Small/large acceptance fixtures | Scripted executor | All checks pass; small 2 scripted turns, large 5 scripted turns | As scripted |
 | Offline demo | Scripted executor | Paraphrases grouped; linked key idempotent; keep/cosmetic/linked deferred; dummy outcomes recorded | 2 dispatched, 3 deferred |
 
 Scripted “model calls” are deterministic turns, not inference.

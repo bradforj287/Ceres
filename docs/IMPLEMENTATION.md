@@ -18,16 +18,11 @@ Porting rule: keep the core semantics and contract; replace the
 runtime adapter and workflow integration. Do not encode one model's
 output quirks or token limits into consolidation meaning.
 
-**Permanent design principle:** Ceres Lite stores observations,
-cluster membership, and the minimum operational state necessary for
-coordination. Semantic relationships between clusters are inferred by
-intelligence when needed. Additional persistent relationship types
-require explicit architectural justification and approval. This guard
-prevents reinventing a knowledge graph one feature at a time. The
-removed competing-claim link was architectural residue from the
-original graph design's `contradicts` edge, preserved during cleanup;
-keeping opposing claims separate does not require a persistent
-bidirectional relationship.
+The permanent design principle and invariants are defined in
+[Design](DESIGN.md#invariants-versus-substitutions). In short: store
+observations, cluster membership, and minimum operational state;
+infer semantic relationships when needed rather than persisting new
+relationship types.
 
 ## Code map
 
@@ -51,22 +46,17 @@ current checkout.
 
 ## Storage schema
 
-The SQLite schema has five tables:
-
-- `observations` — immutable traces, location, external key,
-  embedding, cluster assignment, confirmation/expiry timestamps;
-- `clusters` — durable signal identity, representative, decision and
-  workflow state, evidence/suppression/effective expiry;
-- `dispatches` — one row per cluster workflow epoch;
-- `consolidation_operations` — batch operation receipts;
-- `events` — append-only audit history.
-
-See [Database](DATABASE.md), the authoritative database guide, for
-the diagram, exact schema, every column, defaults/nullability, index
-catalog, status values, timestamp sources, transaction boundaries,
-row-level lifecycle walkthrough, and migration. Routine queries
-prefilter retired rows in SQL; stored status never replaces the
-effective ownership/suppression/deadline checks.
+The SQLite schema has five tables: the two domain concepts
+(`observations`, `clusters`) and three supporting operational records
+(`dispatches`, `consolidation_operations`, `events`). Their
+responsibilities are explained in one place in the
+[database guide](DATABASE.md#five-tables-two-concepts-three-operational-records),
+which is authoritative for the diagram, exact schema, columns,
+defaults/nullability, index catalog, status values, timestamp
+sources, transaction boundaries, row-level lifecycle walkthrough,
+and migration. Routine queries prefilter retired rows in SQL; stored
+status never replaces effective ownership/suppression/deadline
+checks.
 
 New databases have no cluster-relationship table. Opening a
 pre-simplification database leaves any legacy competition table and
@@ -149,9 +139,64 @@ so retired candidates cannot re-enter through resume state. Within a
 pass, context is rebuilt each turn; mutation checks still evaluate
 deadlines at write time.
 
-Scope checks prevent a pass from deciding observations or clusters
-outside its selected batch, except clusters it created or joined
-during that pass.
+This is the authoritative bounded-pass diagram:
+
+```mermaid
+flowchart TD
+    START["Start one scheduled pass"]
+    EXP["Record expiry already effective"]
+    REC["Reconcile reserved dispatches<br/>same epoch + idempotency key"]
+    PEND{"Awaiting judgments?"}
+    SELECTP["Select pending judgments first"]
+    SELECTN["Select bounded new observations"]
+    WORK{"Any new scoped work<br/>or reserved dispatch?"}
+    CTX["Prepare live active context<br/>complete / empty / partial"]
+    MODEL["Consolidator chooses next action"]
+    RETRIEVE["Optional active read<br/>retrieval only if needed"]
+    SUBMIT["submit_decisions<br/>one or many decisions"]
+    VALIDATE{"Whole submission<br/>structurally valid?"}
+    REJECT["Reject envelope<br/>no mutation or receipt"]
+    EXEC["Execute logical operations<br/>each commits with its receipt"]
+    DISPATCH["Reserve epoch/key locally<br/>then create workflow idempotently"]
+    OUT{"Scoped work decided<br/>or explicitly unresolved?"}
+    BOUND{"Bound reached or<br/>dispatch still pending?"}
+    FINISH["Finish pass"]
+    PAUSE["Resumable pause<br/>pending work preserved"]
+
+    START --> EXP --> REC --> PEND
+    PEND -->|"yes"| SELECTP --> CTX
+    PEND -->|"no"| SELECTN --> WORK
+    WORK -->|"yes"| CTX
+    WORK -->|"no: idle, zero model calls"| FINISH
+    CTX --> MODEL
+    MODEL -->|"need evidence"| RETRIEVE --> MODEL
+    MODEL -->|"decide"| SUBMIT --> VALIDATE
+    VALIDATE -->|"no"| REJECT --> MODEL
+    VALIDATE -->|"yes"| EXEC
+    EXEC -->|"dispatch operation"| DISPATCH --> OUT
+    EXEC -->|"create / join / defer"| OUT
+    OUT -->|"yes"| FINISH
+    OUT -->|"no"| BOUND
+    BOUND -->|"yes"| PAUSE
+    BOUND -->|"no"| MODEL
+    PAUSE -.->|"next scheduled pass"| START
+```
+
+Embedding search is one optional retrieval choice, not a mandatory
+stage. Reservation recovery happens before model work, and pending
+judgments are selected before new reports. A pass is idle with zero
+model calls only when there is no selected awaiting work, no selected
+unclustered work, and no reserved dispatch. Reserved-only work that
+reconciliation cannot complete is reported in outstanding counts; it
+is not by itself scoped model work, although the current runner may
+enter the model loop and accept `finish` with the reservation still
+outstanding.
+
+Scope restricts create/join observation IDs and existing-cluster
+disposition targets. A cluster created or joined during the pass
+becomes in scope for its accompanying disposition. Read tools remain
+active-only but are not limited to decision scope. Unresolved-action
+and `existing` observation IDs are not scope-checked.
 
 ### Read tools
 
@@ -181,7 +226,10 @@ tool is a read. Canonical decisions translate to executor-internal
 operations (`create`, `join`, `dispatch`, `defer`) that are not
 tools and cannot be invoked by the model. There is no summary-edit
 operation: a cluster's representative text is set at creation, and
-later evidence joins as observations.
+later evidence joins as observations. Decision examples,
+`decision_state` scheduling meanings, and unresolved/defer
+distinctions are defined in
+[Design](DESIGN.md#agent-interface-decisions-state-and-receipts).
 
 ## Restart and retry semantics
 
@@ -198,8 +246,11 @@ work preserved.
 
 ### Batch replay
 
-Each operation has a stable receipt identity derived from its
-explicit `op_id` or from batch ID, index, and operation content.
+Receipt identity is the executor-internal `op_id` when supplied,
+otherwise a hash of batch ID, operation index, and normalized
+operation content. Model decisions do not set `op_id`. Stored
+receipt statuses are `pending`, `applied`, and `rejected`;
+`already_applied` is returned when an applied receipt is replayed.
 Each logical operation and its receipt commit together in one
 transaction: a rejected operation leaves no partial change (a
 failed two-observation create assigns neither observation).
@@ -208,8 +259,11 @@ and replays no side effect. Local reference resolution stays inside
 the executor; the returned ref map contains only mappings to
 currently active clusters, so replay after expiry cannot leak a
 retired cluster ID through receipts or the model-facing summary. Re-submitting a rejected or pending
-operation retries it under the same identity and completes it
-exactly once. A failed create blocks its dependents without
+operation retries it only on resubmission under the same identity.
+Pending dispatch recovery may repeat the external creation call with
+the same epoch and idempotency key; exactly one workflow requires
+the workflow system to honor that key. A failed create blocks its
+dependents without
 blocking independent operations.
 
 Dispatch eligibility is checked at dispatch time: decision scope
@@ -343,7 +397,22 @@ per turn.
 
 ## What to retain when porting
 
-Retain these semantics even if storage and runtime change:
+The invariant/substitution boundary is defined in
+[Design](DESIGN.md#invariants-versus-substitutions). A replacement
+must preserve the behavior in the right-hand column:
+
+| Reference choice | Behavior the replacement must preserve |
+|---|---|
+| Python | Same contract, state transitions, receipt and recovery semantics; language is not semantic. |
+| SQLite | Atomic logical operation + receipt, active-only filtering before ranking/limits/totals, one active external-key owner, one dispatch row per cluster epoch, archive separation. |
+| Physical indexes | Retired history stays out of routine work; stored status remains only a prefilter and effective deadlines still decide activity. |
+| Runtime adapter / model provider | Canonical playbook and structured decisions stay runtime-neutral; malformed output mutates nothing; native/structured decoding reaches the same envelope. |
+| Retrieval strategy / embedding model | Embeddings retrieve candidates only; agent-selected retrieval, truthful completeness/pagination, no mandatory semantic search, no equivalence by similarity. |
+| Scheduling cadence | One consolidation pass at a time per shared instance; pending judgments before new reports; reserved dispatches reconcile before model work; bounds pause rather than discard. |
+| TTLs, cooldowns, budgets | Final expiry, ownership protection, suppression/recurrence gates, bounded resumable passes, and explicit outstanding counts. |
+| Dummy workflow | Idempotent creation by cluster-owned client ID, one open workflow per cluster, `open` / `not_yet` / `completed[done|no_action]` outcomes, outcome reasons as provenance rather than observations. |
+
+Retain in every port:
 
 - write-only, independent observation intake;
 - arbitrary observation text as the primary input;
@@ -354,25 +423,41 @@ Retain these semantics even if storage and runtime change:
 - opposing claims as separate ordinary clusters, with no stored
   relationship between clusters;
 - reinforcement plus distinct-author evidence;
-- structured decisions with whole-envelope validation;
+- structured decisions with whole-envelope structural validation;
 - durable receipts and duplicate-submission protection;
 - pending-before-new and reserved-dispatch reconciliation;
 - truthful completeness and complete-record history;
 - cluster-owned epoch/idempotency reservation before remote calls;
 - one open workflow per cluster;
-- `open` / `not_yet` / `completed[done|no_action]` outcomes;
 - evidence/workflow clocks, ownership protection, TTL, cooldown,
-  suppression, and recurrence rules;
-- outcome reasons as provenance, not new observations.
+  suppression, and recurrence rules.
 
-Replace these freely:
+## Concurrency and scheduling
 
-- SQLite storage;
-- embedding model and vector index;
-- model endpoint and native-tool implementation;
-- workflow-system client;
-- scheduling, authentication, and observability plumbing;
-- decay constants, after measuring real outcomes.
+Many observers/external producers may write concurrently through
+separate `LiteStore` instances/connections; one store connection is
+not a thread-shared writer. The workflow system may run workflows in
+parallel, but callbacks for one dispatch must be serialized.
+Schedule one
+consolidation pass at a time within a shared Ceres Lite instance,
+periodically or by backlog. Serialization is a scheduling
+assumption, not a runtime-enforced lock/lease/sharding protocol.
+Durable reservations and idempotent workflow creation remain required
+for crash recovery. See
+[Design](DESIGN.md#concurrency-model).
+
+## Timestamp porting requirement
+
+Normalize timestamps to UTC before ordering or comparing them:
+`14:00+02:00` and `12:00Z` are the same instant and neither is later
+evidence. The reference implementation does not consistently
+normalize mixed offsets and some paths compare timestamp text, so
+mixed-offset ordering can be wrong. That is a flagged limitation,
+not behavior to preserve; this documentation pass does not change
+runtime code. Until then use canonical UTC second precision
+(`YYYY-MM-DDTHH:MM:SS+00:00`) for producer, clock, outcome/review,
+and filter timestamps; do not rely on naive, fractional, `Z`, or
+non-zero-offset normalization.
 
 ## Verification commands
 

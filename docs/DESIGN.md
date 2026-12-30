@@ -1,25 +1,94 @@
 # Ceres Lite design
 
-Ceres Lite is the stigmergic middle layer between independent
-maintenance observations and a generic workflow system. Agents leave
-cheap traces. A strong consolidator clusters those traces, judges
-whether a signal merits workflow capacity, and records the decision.
-The workflow system investigates and executes.
+Many agents notice maintenance issues while doing other work. Ceres
+Lite preserves those observations and lets independent rediscovery
+guide which issues reach a generic workflow system. It is the
+stigmergic middle layer between discovery and investigation: agents
+leave cheap traces, a strong consolidator clusters them and judges
+whether a signal merits workflow capacity, and the workflow system
+investigates and executes.
 
 The design goal is not a general knowledge graph. It is the smallest
 durable state that makes independent rediscovery useful without
-creating duplicate work.
+creating duplicate work. See the authoritative
+[architecture diagram](../README.md#architecture).
 
 **Permanent design principle:** Ceres Lite stores observations,
 cluster membership, and the minimum operational state necessary for
 coordination. Semantic relationships between clusters are inferred by
 intelligence when needed. Additional persistent relationship types
 require explicit architectural justification and approval. This guard
-prevents reinventing a knowledge graph one feature at a time. The
-removed competing-claim link was architectural residue from the
-original graph design's `contradicts` edge, preserved during cleanup;
-keeping opposing claims separate does not require a persistent
-bidirectional relationship.
+prevents reinventing a knowledge graph one feature at a time.
+
+## Core objects
+
+Only two objects are domain concepts:
+
+- **Observation** — a trace of something an agent or external
+  producer noticed in the codebase or another authoritative source.
+  The original report and its provenance are preserved.
+- **Cluster** — the identity of one accumulating maintenance signal
+  during one active lifetime. A cluster groups observations, carries
+  their support, and tracks workflow ownership.
+
+Decisions belong to the agent interface below. Dispatch epochs belong
+to workflow integration. Dispatches, consolidation-operation
+receipts, and events are supporting operational records, explained in
+one place in the
+[database guide](DATABASE.md#five-tables-two-concepts-three-operational-records).
+
+### Observation
+
+An observation is an immutable independent trace:
+
+- stable observation ID;
+- text and author;
+- optional provenance;
+- optional repository/revision/path and location extras;
+- optional external identity;
+- embedding and embedding-model name;
+- cluster assignment after consolidation;
+- creation/confirmation times and audit events.
+
+Free-form embedded text is capped at 500 words. Longer text is
+rejected rather than silently truncated; writers should split it
+into atomic observations.
+
+### Cluster
+
+A cluster is the durable identity of one accumulating signal during
+one active lifetime. It has:
+
+- a GUID;
+- representative text and representative embedding;
+- member observations;
+- reinforcement count and distinct-author count;
+- member observations from which first/latest evidence can be derived;
+- evidence/suppression deadlines and expiry;
+- decision state and rationale;
+- current workflow association, epoch, and idempotency key;
+- cooldown and outcome state; `next_review_at` is only the workflow
+  system's `not_yet` hint.
+
+Reinforcement counts member traces. Distinct authors approximate
+independence. Same-author repetition is visible as such and should
+not be treated as several independent agents.
+
+## Biological model
+
+| Biological inspiration | How Ceres Lite applies it |
+|---|---|
+| Individual organisms | Independent observers report what they encounter without consulting earlier reports. |
+| Pheromone traces | Agents leave inexpensive observations in a shared environment. |
+| Accumulating signals | The consolidator groups matching observations into clusters. |
+| Reinforcement | Independent corroboration strengthens a signal. Repeated reports from the same source deserve less weight. |
+| Evaporation | Unreinforced signals expire once workflow protections end. |
+| Collective response | The consolidator selects work. The workflow system investigates and acts. |
+
+The analogy ends at consolidation. Discovery is distributed, while a
+strong agent periodically consolidates the traces. Once a signal
+expires, the consolidator loses access to it permanently; audit
+readers retain the historical record.
 
 ## Roles
 
@@ -36,8 +105,11 @@ repository, revision, and path are the useful core; location kind,
 line range, symbol, and task context are extras.
 
 Observers do **not** read the observation or cluster store before
-writing. There is no pre-write search and the write result contains
-no hint about other observations. This independence is load-bearing:
+writing. There is no pre-write search. An ordinary new write returns
+no information about other observations; idempotent replay and
+externally linked producer writes return the existing
+observation/cluster identity and refresh status needed for producer
+reconciliation. This independence is load-bearing:
 
 - repeated traces remain evidence rather than echoes;
 - agents do not anchor on prior wording;
@@ -106,82 +178,155 @@ active terminal cluster can accept fresh matching evidence while
 cooldown blocks dispatch. An expired cluster can be audited
 explicitly but cannot match, dispatch, or influence consolidation.
 
-## Core objects
+## Agent interface: decisions, state, and receipts
 
-### Observation
-
-An observation is an immutable independent trace:
-
-- stable observation ID;
-- text and author;
-- optional provenance;
-- optional repository/revision/path and location extras;
-- optional external identity;
-- embedding and embedding-model name;
-- cluster assignment after consolidation;
-- creation time and audit events.
-
-Free-form embedded text is capped at 500 words. Longer text is
-rejected rather than silently truncated; writers should split it
-into atomic observations.
-
-### Cluster
-
-A cluster is the durable identity of one accumulating signal. It has:
-
-- a GUID;
-- representative text and representative embedding;
-- member observations;
-- reinforcement count and distinct-author count;
-- first/latest evidence and expiry;
-- decision state and rationale;
-- current workflow association, epoch, and idempotency key;
-- cooldown, next-review, and outcome state.
-
-Reinforcement counts member traces. Distinct authors approximate
-independence. Same-author repetition is visible as such and should
-not be treated as several independent agents.
-
-### Decision
-
-The canonical decision is one structured record per issue:
+A **decision** is an instruction telling the executor how to handle
+one issue. It is not a domain object. One structured decision names:
 
 - observation IDs;
 - action: `create`, `join`, `existing`, or `unresolved`;
 - summary for a new cluster;
-- target cluster for join/existing decisions;
+- target cluster for `join`/`existing`;
 - disposition: `dispatch`, `defer`, or `unresolved`;
 - title when dispatching;
-- specific rationale.
+- a specific rationale.
 
-Structured JSON decisions and native tool calls decoded into the
-same envelope are supported. There is no legacy line protocol.
+The consolidator may send several decisions in one
+`submit_decisions` call, reducing model turns. That is its only
+write tool; every other tool is a read, and lower-level mutations
+stay inside the executor. Structured JSON decisions and native tool
+calls decoded into the same envelope are supported. There is no
+legacy line protocol.
 
-Whole-envelope structural validation happens before mutation.
-`submit_decisions` is the consolidator's only write action; all
-other tools are reads and lower-level mutations are
-executor-internal. Each logical operation and its receipt commit
-together in one transaction, so a rejected operation leaves no
-partial change: a failed two-observation create assigns neither
-observation. Semantic failures produce per-operation receipts.
-Duplicate batch submission returns `already_applied` receipts and
-does not replay side effects; a rejected or pending operation may
-be retried with the same identity and completes exactly once.
-Dependents of a failed create are rejected; independent operations
-in the same batch can still apply.
+The executor first validates the whole submission structurally.
+A structural error rejects the envelope before any mutation or
+receipt is persisted. It then translates each decision into one or
+two logical operations (for example, create then dispatch) and
+commits each logical operation together with its receipt. Semantic
+failures are per-operation: independent operations can succeed even
+if another fails, while dependents of a failed create are rejected.
+A rejected operation leaves no partial change—for example, a failed
+two-observation create assigns neither observation.
+
+Replaying a successful operation returns its durable receipt with
+status `already_applied` and does not repeat the work. Replaying a
+rejected or pending operation retries it under the same identity.
+For dispatch, the local reservation and pending receipt commit
+before the external workflow call; retry completes only the external
+phase under the same epoch and idempotency key.
+
+### Decision examples
+
+Create a cluster from two paraphrases and dispatch it:
+
+```json
+{"ref":"legacy-status","observation_ids":["obs:1","obs:2"],
+ "action":"create","summary":"legacy_status_code appears unread",
+ "disposition":"dispatch","title":"Investigate legacy_status_code removal",
+ "rationale":"Two independent traces found no readers."}
+```
+
+Join a new report to an existing cluster and defer:
+
+```json
+{"ref":"reader-report","observation_ids":["obs:3"],
+ "action":"join","target":"cluster:example",
+ "disposition":"defer",
+ "rationale":"Reader claim needs migration evidence before dispatch."}
+```
+
+Dispatch an existing cluster after new evidence has returned it to
+`awaiting`. `existing` performs no new assignment; its
+`observation_ids` are descriptive context, not checked membership or
+scope evidence:
+
+```json
+{"ref":"retry-signal","observation_ids":["obs:4"],
+ "action":"existing","target":"cluster:example",
+ "disposition":"dispatch","title":"Investigate recurring signal",
+ "rationale":"New post-outcome evidence satisfies recurrence."}
+```
+
+Leave an observation unresolved when assignment would be a guess:
+
+```json
+{"ref":"unclear","observation_ids":["obs:5"],
+ "action":"unresolved","disposition":"unresolved",
+ "rationale":"Cannot tell which service this trace describes."}
+```
+
+### `decision_state`: scheduling state
+
+| `decision_state` | Meaning for the next pass |
+|---|---|
+| `awaiting` | The cluster needs judgment. Include it in eligible pending work when it has no reservation or live workflow. |
+| `decided` | The current judgment is complete. An unchanged deferred cluster does not need another model call. Terminal workflow closure also lands here. |
+| `reserved` | Workflow creation is pending. Reconcile the existing epoch and key before attempting new work. |
+| `dispatched` | A workflow has been dispatched. Consult workflow state for ownership. |
+| `expired` | The lifetime has ended. Exclude the cluster from every consolidator tool. |
+
+### Differences that affect scheduling
+
+- **Unresolved observation**: only `action: "unresolved"` with
+  `disposition: "unresolved"` is supported. It creates no assignment,
+  operation, receipt, or durable rationale; the observation remains
+  pending for a later pass while fresh. Other dispositions paired
+  with `action: "unresolved"` are not dispatch or defer decisions.
+- **Unresolved cluster judgment** (an assigned cluster with
+  `disposition: "unresolved"`): the executor records a deferral whose
+  rationale is prefixed `unresolved:`. The cluster becomes
+  `decided`; fresh ordinary evidence can return it to `awaiting`.
+- **Defer**: the consolidator chooses to wait. Deferral is not a
+  scheduled retry and has no review deadline; an unchanged deferred
+  cluster is not selected by later passes. Fresh ordinary evidence
+  joining while the cluster is unreserved and has no live workflow
+  returns it to `awaiting`. A routine external scanner refresh
+  leaves decision state alone. Deferring a reserved or
+  workflow-owned cluster records judgment but does not pause, cancel,
+  or transfer ownership.
+- **`no_action`**: the workflow system has closed its investigation
+  with that disposition and cooldown applies.
+- **`not_yet`**: the workflow system still owns the work and may
+  resume it later. It is not a consolidator deferral and does not
+  authorize a second workflow.
+
+### Worked example: report to expiry
+
+Dates are in 2027 at the same UTC time. Defaults are a 90-day
+evidence TTL and a 30-day `no_action` cooldown.
+
+| Step | Cluster `status` | `decision_state` | Workflow state | Workflow disposition | Cooldown / dispatch eligibility |
+|---|---|---|---|---|---|
+| Jan 1: first report is clustered and deferred | `open` | `decided` | none | none | No cooldown. A later eligible decision may dispatch. |
+| Jan 3: independent report joins | `open` | `awaiting` | none | none | Reinforcement is 2; evidence deadline moves to Apr 3. |
+| Jan 3: consolidator dispatches epoch 1 | `open`, then `dispatched` | `reserved`, then `dispatched` | dispatch row `reserved`, then `open`; cluster none, then `open` | none | Reservation/workflow ownership blocks a second dispatch and expiry. |
+| Jan 5: workflow closes `no_action` | `dropped` | `decided` | `completed` | `no_action` | Cooldown until Feb 4; matching remains allowed, dispatch does not. |
+| Feb 4: cooldown ends, no new evidence | `dropped` | `decided` | `completed` | `no_action` | Still not dispatchable: recurrence needs one ordinary observation confirmed strictly after Jan 5. |
+| Apr 3: evidence deadline reached | `expired` | `expired` | `completed` (archive) | `no_action` (archive) | Never dispatchable or matchable again. A fresh report starts a new cluster. |
+
+Which field controls what:
+
+- effective expiry (status plus ownership and deadlines) controls
+  whether the consolidator can see or match the cluster;
+- `decision_state` controls whether a pass schedules judgment or
+  reservation reconciliation;
+- workflow state controls ownership and duplicate-dispatch
+  suppression;
+- disposition, `cooldown_until`, and post-outcome evidence control
+  redispatch eligibility after terminal closure.
 
 Only eligible work can start. Dispatch eligibility is enforced at
-dispatch time, not assumed from how a cluster was reached: the
-cluster must be in the pass's decision scope (selected for
-judgment, or created/joined with new evidence during the pass),
-active, not in cooldown, and — after a completed outcome —
-reinforced by enough post-outcome observations. Editing a summary
-is not an operation and cannot make an unrelated cluster eligible.
+dispatch time: the cluster must be in the pass's decision scope
+(selected for judgment, or created/joined with new evidence during
+the pass), active, not in cooldown, and—after a completed
+outcome—reinforced by enough post-outcome observations. Editing a
+summary is not an operation and cannot make an unrelated cluster
+eligible.
 
-### Dispatch and workflow epoch
+## Workflow integration: dispatch epochs
 
-Each dispatch creates one dispatch record for one cluster epoch. The
-client ID/idempotency key is:
+Each dispatch creates one supporting dispatch record for one cluster
+epoch. The client ID/idempotency key is:
 
 ```text
 cluster:<cluster-guid>:epoch:<n>
@@ -208,6 +353,38 @@ Workflow states are:
 Outcome reasons are durable provenance on the dispatch/cluster. They
 are not rewritten as new observations, because that would contaminate
 independent reinforcement.
+
+Supported sequence: reserve dispatch, create the workflow
+idempotently, record workflow identity, then record `not_yet` or a
+terminal outcome for that dispatch. Outcome callbacks must not
+precede workflow-identity recording or follow cluster expiry.
+`open` is not an outcome transition; the `apply_outcome` helper
+treats it as a no-op poll result. Completed-epoch replay is
+idempotent, but other out-of-sequence callbacks are outside the
+supported contract. Cluster disposition/cooldown/outcome fields
+describe the latest terminal epoch and may remain visible while a
+later epoch is reserved or open; dispatch rows are authoritative per
+epoch.
+
+## Concurrency model
+
+Many observers and external producers may write concurrently using
+separate `LiteStore` instances/connections against the shared SQLite
+database; a single store connection is not a thread-shared writer.
+The workflow system can run many workflows in parallel, but
+identity/outcome callbacks for one dispatch must be serialized by
+the integration. Within a shared Ceres Lite instance, schedule
+**one consolidation pass at a time**. Cadence can be periodic or
+driven by backlog.
+
+Serializing consolidation reduces competing assignments and duplicate
+cluster creation. This is a **scheduling assumption**, not a runtime
+guarantee: the reference implementation does not add a pass lock,
+lease, sharding, or coordination protocol. A serialized pass still
+needs durable reservations and idempotent remote creation to recover
+from crashes. Intake and logical decision operations serialize through SQLite
+write transactions. Concurrent consolidation passes and concurrent
+callbacks for the same dispatch are outside the supported model.
 
 ## External identity
 
@@ -322,16 +499,44 @@ until their own evidence deadline (`confirmed_at + TTL`), at which
 point they retire as archive rows with no cluster. They do not
 silently become fresh again.
 
-```text
-pending observation ──cluster──► active cluster ──dispatch──► reserved
-       │                              │  ▲                         │
-       └────────────── expiry         │  │ fresh evidence          ▼
-                                      │  │                    open/not_yet
-                                      ▼  │                         │
-                                   expired ◄── terminal + deadlines ┘
-                                      │
-                         fresh report └─► new observation/cluster ID
+This is the authoritative cluster-lifetime diagram. It is a
+derived-state summary, not a stored-state machine: “Deferred” means
+an active cluster whose latest consolidator judgment is
+defer/unresolved-as-defer, and “Cooling” means a terminal workflow
+outcome whose suppression/recurrence gates still apply. Fresh
+evidence may join while reserved, owned, deferred, or cooling
+without creating another workflow. Externally linked observations
+enter directly as an assigned cluster of one awaiting judgment.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Pending: fresh observation
+    Pending --> Active: create or join
+    Pending --> Expired: evidence deadline
+    Active --> Deferred: defer / unresolved judgment
+    Deferred --> Active: fresh ordinary evidence
+    Active --> Reserved: eligible dispatch decision
+    Reserved --> Owned: workflow recorded
+    Owned --> Owned: open / not_yet
+    Owned --> Cooling: completed done or no_action
+    Cooling --> Active: fresh evidence joins (still matchable)
+    Cooling --> Expired: later deadline reached
+    Active --> Expired: later deadline reached
+    Deferred --> Expired: later deadline reached
+    [*] --> NewPending: returning report, new IDs
+    NewPending --> NewActive: create or join new cluster
 ```
+
+`NewActive` then follows the same lifecycle as `Active`, but it is a
+different cluster identity with fresh support and epoch numbering.
+Redispatch from `Active` after cooling still requires suppression to
+have ended, recurrence evidence, and an eligible agent judgment.
+
+A cooling cluster can still match evidence. With no live owner or
+reservation, expiry takes effect at the later of the evidence
+deadline and the suppression deadline. A clock alone never launches
+a workflow. Expiry has no outgoing transition to an active state;
+the returning report is a separate start with a new ID.
 
 ### Dated examples
 
@@ -448,7 +653,60 @@ into a prompt.
 
 Observers are the exception: write-only with respect to Ceres Lite.
 
-## What was dropped, and why
+## Invariants versus substitutions
+
+### Preserve discovery and judgment
+
+- cheap, free-form observation writes;
+- independent, write-only observers;
+- exactly two domain objects: observations and clusters;
+- first-class embeddings for retrieval, never as equivalence proof;
+- agent-selected retrieval rather than a mandatory search stage;
+- bounded, resumable consolidation;
+- reinforcement counting member traces, with distinct-author count
+  as the independence signal and same-source repetition visible;
+- semantic relationships inferred when needed, with persistent
+  cross-cluster links kept out of the design.
+
+### Preserve lifecycle and ownership
+
+- active-only consolidation and final expiry;
+- at most one active owner per external key;
+- at most one open workflow per cluster;
+- cluster-owned dispatch epochs and idempotent recovery;
+- separation of consolidation from investigation and execution;
+- durable receipts for logical operations (not structural envelope
+  rejections or unresolved observations), truthful
+  completeness/pagination for the stated search total, and no
+  partial change from a rejected logical operation.
+
+### Allow substitutions
+
+Python, SQLite, physical indexes, the runtime adapter, model
+providers, retrieval strategy, scheduling cadence, TTLs, cooldowns,
+budgets, and the dummy workflow are reference choices. The
+[implementation guide](IMPLEMENTATION.md#what-to-retain-when-porting)
+states the behavior each replacement must preserve.
+
+## Timestamp requirement: normalize to UTC
+
+A port must normalize timestamps to UTC before ordering or comparing
+them. For example, `14:00+02:00` and `12:00Z` are the same instant;
+neither qualifies as later evidence.
+
+**Reference limitation:** the current implementation parses offsets
+but does not consistently normalize every stored timestamp to UTC,
+and some ordering/comparison paths compare timestamp text. Mixed
+offsets can therefore order incorrectly. This documentation pass
+flags the limitation without changing runtime behavior; the fix
+needs a separately authorized code change. Until then, every
+timestamp supplied to or stored by the reference implementation—
+producer confirmation times, store clock, workflow outcome/review
+times, and time filters—must use canonical UTC at second precision:
+`YYYY-MM-DDTHH:MM:SS+00:00`. Do not rely on naive timestamps,
+fractional seconds, `Z`, or non-zero offsets being normalized.
+
+## Historical lessons: what was dropped, and why
 
 An earlier exploratory design used a general knowledge graph:
 entities, typed edges, claim splitting, fuzzy entity linking,
