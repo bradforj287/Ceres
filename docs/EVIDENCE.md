@@ -21,7 +21,8 @@ Compact sanitized data: [`poc/lite/evidence.json`](../poc/lite/evidence.json).
 On a frozen set of 31 independent observations, the clean structured
 contract recognized all 23 reference issues in three repeated local
 model runs, with no duplicates, false merges, false splits, collapsed
-competing claims, or outstanding work. Each run used 2 model calls
+opposing claims, or outstanding work. (Pre-change evidence: that
+run predates removal of the stored opposing-claim link.) Each run used 2 model calls
 and about 15.4–15.9k tokens. Each dispatched 10 clusters and deferred
 13.
 
@@ -41,15 +42,15 @@ and recovery — not token savings.
 ## Current evidence
 
 All inference below used local model `glimmer_1_5`, reasoning effort
-low, temperature 0, and `BAAI/bge-m3` embeddings unless labelled
-scripted.
+low, and temperature 0. Embeddings were `BAAI/bge-m3` unless a row
+labels another mode; scripted rows are not inference.
 
 | Evidence | Kind | Result | Dispatch |
 |---|---|---|---|
-| Clean-contract frozen 31, three repeats | Inference / model agreement | Each 23/23 recognized; 0 duplicates; 0 false merges/splits; 0 competing collapsed; 0 outstanding; 2 calls; 15,917 / 15,407 / 15,415 tokens | 10 dispatched, 13 deferred each |
+| Clean-contract frozen 31, three repeats | Inference / model agreement | Each 23/23 recognized; 0 duplicates; 0 false merges/splits; 0 opposing collapsed (pre-change); 0 outstanding; 2 calls; 15,917 / 15,407 / 15,415 tokens | 10 dispatched, 13 deferred each |
 | Raw one-prompt comparator | Inference / model agreement | 23/23; 0 duplicates; 1 call; 7,082 tokens | No dispatch policy |
-| Small acceptance fixture | Inference | All checks pass; paraphrases grouped from complete summaries; zero semantic searches; 3 calls before cleanup, 2 calls in cleanup verification | Dispatched |
-| Large acceptance fixture | Inference | All checks pass; buried match found; opposing claim preserved; singleton dispatched; repeated weak signal deferred; 5 calls before cleanup, 4 calls in cleanup verification | Mixed dispatch/defer as designed |
+| Small acceptance fixture | Inference | All checks pass; paraphrases grouped from complete summaries; zero semantic searches; 3 calls before cleanup, 2 calls in cleanup verification, 2 calls after opposing-link removal (hash embeddings) | Dispatched |
+| Large acceptance fixture | Inference | All checks pass; buried match found by retrieval; opposing claim kept in a separate ordinary cluster; singleton dispatched; repeated weak signal deferred; 5 calls before cleanup, 4 calls in cleanup verification (pre-change link behavior), 5 calls after link removal (hash embeddings) | Mixed dispatch/defer as designed |
 | Small/large acceptance fixtures | Scripted executor | All checks pass; small 2 scripted turns, large 10 scripted turns | As scripted |
 | Offline demo | Scripted executor | Paraphrases grouped; linked key idempotent; keep/cosmetic/linked deferred; dummy outcomes recorded | 2 dispatched, 3 deferred |
 
@@ -130,7 +131,8 @@ Within the limits above, the reference implementation demonstrates:
 
 - arbitrary observations can be recorded cheaply and independently;
 - paraphrases can be grouped without structured predicates;
-- competing claims can be preserved separately;
+- opposing claims can be kept in separate ordinary clusters
+  without a stored relationship;
 - reinforcement and distinct authors are durable evidence;
 - a consolidator can choose retrieval based on context completeness;
 - structured decisions can be validated before mutation;
@@ -169,6 +171,19 @@ Within the limits above, the reference implementation demonstrates:
 - **Embedding generality.** Semantic retrieval was measured with one
   embedding model. Identifier blindness and opposite-claim similarity
   remain known retrieval hazards; agent inspection is required.
+
+## Ordinary opposing-claim behavior
+
+Current behavior tests cover opposing reports in both arrival orders,
+repeats reinforcing only their own claim, exact identifier lookup
+with ten repeated supporting reports plus a late pending Billing
+reader report, simulated investigator refresh/pause, open and
+`not_yet` workflow lifecycles without duplicate removal or automatic
+cancellation, restart recovery, legacy competition rows left
+untouched/unread, and external-key atomicity/orphan repair. These are
+deterministic behavior tests, not new inference or workflow-outcome
+evidence. Long-history and dispatch-calibration experiments remain
+held.
 
 ## Reproducibility
 

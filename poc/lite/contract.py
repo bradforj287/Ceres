@@ -36,8 +36,10 @@ Persistent playbook:
   If history is partial or a match is unclear, use meaning/keyword
   search and inspect original traces before deciding.
 - Ask separately: same maintenance issue? Do the claims agree, or
-  are they competing/opposing? Preserve competing claims in separate
-  clusters; never merge opposing claims into one signal.
+  do they oppose each other? Keep opposing claims in separate
+  ordinary clusters; never merge them into one signal and never let
+  an opposing trace count as support for the other claim. There is
+  no stored relationship between clusters.
 - Count independent support separately from repeated reports by the
   same author. Reinforcement is evidence, not a dispatch threshold.
 - A high-impact singleton in a quiet area may merit dispatch. A
@@ -67,10 +69,9 @@ For decisions, submit one structured decision per issue:
   "decisions": [{
     "ref": "issue-1",
     "observation_ids": ["obs:1", "obs:2"],
-    "action": "create|join|preserve_competing|existing|unresolved",
-    "summary": "required for create/preserve_competing",
+    "action": "create|join|existing|unresolved",
+    "summary": "required for create",
     "target": "existing cluster id/alias for join",
-    "competing_target": "existing cluster id/alias for preserve_competing",
     "disposition": "dispatch|defer|unresolved",
     "title": "required when disposition is dispatch",
     "rationale": "specific evidence-based reason"
@@ -94,6 +95,10 @@ TOOL_SPECS = {
     "search_keyword": (
         "search_keyword(query, k?) -> "
         "{total,returned,next_cursor,complete,items[compact]}"),
+    "search_identifier": (
+        "search_identifier(identifier, limit?, cursor?) -> exact "
+        "whole-token raw-observation matches across clustered and "
+        "pending records {total,returned,next_cursor,complete,items}"),
     "inspect_cluster": "inspect_cluster(cluster_id) -> summary + traces",
     "inspect_observation": "inspect_observation(observation_id)",
     "prior_workflow_outcomes": (
@@ -101,9 +106,6 @@ TOOL_SPECS = {
         "expired/suppressed"),
     "join_cluster": "join_cluster(observation_id, cluster_id, reason)",
     "create_cluster": "create_cluster(observation_id, summary, reason)",
-    "preserve_competing": (
-        "preserve_competing(observation_id, competing_cluster_id, "
-        "summary, reason) -> new separate cluster linked as competing"),
     "update_summary": "update_summary(cluster_id, summary, reason)",
     "dispatch": (
         "dispatch(cluster_id, title, rationale) -> reserve epoch/key, "
@@ -128,11 +130,10 @@ DECISION_SCHEMA = {
         "ref": {"type": "string"},
         "observation_ids": {
             "type": "array", "items": {"type": "string"}, "minItems": 1},
-        "action": {"enum": ["create", "join", "preserve_competing",
-                            "existing", "unresolved"]},
+        "action": {"enum": ["create", "join", "existing",
+                            "unresolved"]},
         "summary": {"type": "string"},
         "target": {"type": "string"},
-        "competing_target": {"type": "string"},
         "disposition": {"enum": ["dispatch", "defer", "unresolved"]},
         "title": {"type": "string"},
         "rationale": {"type": "string"},
@@ -140,8 +141,7 @@ DECISION_SCHEMA = {
 }
 
 OPERATION_KINDS = {
-    "create", "join", "preserve_competing", "update_summary",
-    "dispatch", "defer",
+    "create", "join", "update_summary", "dispatch", "defer",
 }
 
 
@@ -222,23 +222,16 @@ def validate_operation_envelope(operations):
                     index=index)
             refs.add(ref)
             op["ref"] = ref
-        if kind in ("create", "join", "preserve_competing"):
+        if kind in ("create", "join"):
             op["observations"] = _observation_ids(
                 op.get("observations") or op.get("observation_ids") or
                 op.get("observation_id") or op.get("observation"), index)
-            if kind == "preserve_competing" and \
-                    len(op["observations"]) != 1:
-                raise EnvelopeError(
-                    f"operation {index}: preserve_competing takes one "
-                    "observation", index=index)
-        if kind in ("create", "preserve_competing", "update_summary"):
+        if kind in ("create", "update_summary"):
             op["summary"] = _require_text(
                 op.get("summary") or op.get("title"), "summary", index)
-        if kind in ("join", "preserve_competing", "update_summary",
-                    "dispatch", "defer"):
+        if kind in ("join", "update_summary", "dispatch", "defer"):
             target = (op.get("target") or op.get("cluster_id") or
-                      op.get("cluster") or
-                      op.get("competing_cluster_id"))
+                      op.get("cluster"))
             op["target"] = _require_text(target, "target", index)
         if kind == "dispatch":
             op["title"] = _require_text(
@@ -255,7 +248,7 @@ def decisions_to_operations(decisions):
     no target deliberately creates no operation: the observations stay
     unclustered/awaiting and are reported back as unresolved evidence
     rather than being forced into a cluster.  An unresolved
-    disposition on a created/joined/competing cluster is recorded as
+    disposition on a created/joined cluster is recorded as
     a deferral with an ``unresolved:`` rationale prefix, preserving
     the distinction in durable state.
     """
@@ -271,8 +264,7 @@ def decisions_to_operations(decisions):
         decision = dict(raw)
         action = decision.get("action")
         disposition = decision.get("disposition")
-        if action not in ("create", "join", "preserve_competing",
-                          "existing", "unresolved"):
+        if action not in ("create", "join", "existing", "unresolved"):
             raise EnvelopeError(
                 f"decision {index}: unknown action {action!r}",
                 index=index)
@@ -313,23 +305,12 @@ def decisions_to_operations(decisions):
                     decision.get("summary"), "summary", index),
                 "reason": rationale})
             target = ref
-        elif action == "join":
+        else:  # join
             target = _require_text(
                 decision.get("target"), "target", index)
             operations.append({
                 "kind": "join", "observations": observation_ids,
                 "target": target, "reason": rationale})
-        else:  # preserve_competing
-            competing = _require_text(
-                decision.get("competing_target") or
-                decision.get("target"), "competing_target", index)
-            operations.append({
-                "kind": "preserve_competing", "ref": ref,
-                "observations": observation_ids, "target": competing,
-                "summary": _require_text(
-                    decision.get("summary"), "summary", index),
-                "reason": rationale})
-            target = ref
 
         if disposition == "dispatch":
             operations.append({
@@ -379,8 +360,10 @@ def summarize_result(result):
             if key == "items" and isinstance(value, list):
                 keep[key] = [{
                     field: item.get(field) for field in (
-                        "id", "alias", "guid", "summary", "status",
-                        "decision_state", "dispatch_decision",
+                        "id", "alias", "guid", "summary", "text",
+                        "author", "created_at", "cluster_id",
+                        "repository", "revision", "path", "symbol",
+                        "status", "decision_state", "dispatch_decision",
                         "workflow_state", "workflow_id", "reinforcement",
                         "distinct_authors", "member_observation_ids",
                         "authors", "cooldown_until", "expires_at",

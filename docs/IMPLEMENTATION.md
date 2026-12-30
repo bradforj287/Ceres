@@ -18,12 +18,23 @@ Porting rule: keep the core semantics and contract; replace the
 runtime adapter and workflow integration. Do not encode one model's
 output quirks or token limits into consolidation meaning.
 
+**Permanent design principle:** Ceres Lite stores observations,
+cluster membership, and the minimum operational state necessary for
+coordination. Semantic relationships between clusters are inferred by
+intelligence when needed. Additional persistent relationship types
+require explicit architectural justification and approval. This guard
+prevents reinventing a knowledge graph one feature at a time. The
+removed competing-claim link was architectural residue from the
+original graph design's `contradicts` edge, preserved during cleanup;
+keeping opposing claims separate does not require a persistent
+bidirectional relationship.
+
 ## Code map
 
 | File | Responsibility |
 |---|---|
 | `poc/lite/__init__.py` | Explicit public interface; `LiteStore` and `AgenticConsolidator` are the entry points |
-| `poc/lite/core.py` | SQLite durable store: observations, clusters, dispatches, competition, receipts, events, read API, outcomes |
+| `poc/lite/core.py` | SQLite durable store: observations, clusters, dispatches, receipts, events, read API, outcomes |
 | `poc/lite/contract.py` | Runtime-neutral playbook, tool specs, decision schema, envelope validation, truthful result/history compaction |
 | `poc/lite/agentic.py` | Consolidator tools and bounded agent loop; atomic grouping/dispatch operations and recovery |
 | `poc/lite/runtime_adapter.py` | OpenAI-compatible model adapter; structured JSON and native tool-call decoding; diagnostics |
@@ -40,16 +51,20 @@ current checkout.
 
 ## Storage schema
 
-The SQLite schema has six tables:
+The SQLite schema has five tables:
 
 - `observations` — immutable traces, location, external key,
   embedding, cluster assignment;
 - `clusters` — durable signal identity, representative, decision and
   workflow state, cooldown/expiry;
 - `dispatches` — one row per cluster workflow epoch;
-- `cluster_competition` — explicit competing-cluster links;
 - `consolidation_operations` — batch operation receipts;
 - `events` — append-only audit history.
+
+New databases have no cluster-relationship table. Opening a
+pre-simplification database leaves any legacy competition table and
+rows untouched; current code neither reads nor writes them, and
+prior observations/dispatch/workflow history remains available.
 
 Opening a database with embeddings from a different model than the
 configured embedder is refused. Mixing embedding spaces silently
@@ -127,6 +142,8 @@ during that pass.
 - `list_cluster_summaries`
 - `search_meaning`
 - `search_keyword`
+- `search_identifier` — exact whole-token raw-observation lookup
+  across clustered and pending records, paginated
 - `inspect_cluster`
 - `inspect_observation`
 - `prior_workflow_outcomes`
@@ -141,7 +158,6 @@ Canonical decisions translate to validated operations:
 
 - `create`
 - `join`
-- `preserve_competing`
 - `update_summary`
 - `dispatch`
 - `defer`
@@ -210,9 +226,15 @@ The payload contains:
 - title and dispatch rationale;
 - representative text;
 - supporting observations with author and location;
-- competing clusters and traces;
 - reinforcement and distinct-author counts;
 - freshness and cluster expiry.
+
+The payload is a reservation-time snapshot of the dispatched cluster;
+it does not expand to other clusters and does not mutate when later
+evidence arrives. Investigators refresh evidence through the read
+API, especially `search_identifier(identifier, limit, cursor)`, which
+scans raw active observations across clustered and pending records
+and reports total/returned/next_cursor/complete truthfully.
 
 Outcomes return through `apply_outcome(store, dispatch_id, outcome)`
 or `LiteStore.record_workflow_outcome(...)`:
@@ -246,7 +268,7 @@ The dependency is imported lazily only when requested.
 Embeddings are stored for observations and cluster representatives.
 Cluster representative embeddings are member centroids, refreshed on
 join. Search scores retrieve candidates; the consolidator decides
-equivalence, competition, and dispatch.
+equivalence, opposition, and dispatch.
 
 ## Model runtime adapter
 
@@ -282,7 +304,8 @@ Retain these semantics even if storage and runtime change:
 - arbitrary observation text as the primary input;
 - optional composite external identity;
 - agent-selected grouping and dispatch/defer judgment;
-- competing claims as separate linked clusters;
+- opposing claims as separate ordinary clusters, with no stored
+  relationship between clusters;
 - reinforcement plus distinct-author evidence;
 - structured decisions with whole-envelope validation;
 - durable receipts and duplicate-submission protection;

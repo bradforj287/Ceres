@@ -5,18 +5,32 @@
       "large_model_calls": 5,
       "small_model_calls": 3
     },
+    "inference_cleanup_verification": {
+      "all_checks_pass": true,
+      "embedding_model": "BAAI/bge-m3",
+      "large_model_calls": 4,
+      "model": "glimmer_1_5",
+      "small_model_calls": 2
+    },
+    "inference_ordinary_opposing_verification": {
+      "all_checks_pass": true,
+      "embedding_model": "hash (deterministic test embedder)",
+      "large_model_calls": 5,
+      "model": "glimmer_1_5",
+      "note": "Post-removal verification; opposing claim in separate ordinary cluster, no stored relationship. Buried match deterministically excluded from first prepared summary page so retrieval was required.",
+      "small_model_calls": 2
+    },
     "scripted": {
       "all_checks_pass": true,
       "large_scripted_turns": 10,
       "small_scripted_turns": 2
-    },
-    "inference_cleanup_verification": {
-      "all_checks_pass": true,
-      "small_model_calls": 2,
-      "large_model_calls": 4,
-      "embedding_model": "BAAI/bge-m3",
-      "model": "glimmer_1_5"
     }
+  },
+  "current_behavior_tests": {
+    "exact_identifier_search_raw_pending_paginated": true,
+    "external_identity_atomicity_and_orphan_repair": true,
+    "ordinary_opposing_claims": true,
+    "tests": 50
   },
   "date": "2026-12-30",
   "frozen_31": {
@@ -112,6 +126,7 @@
     "reasoning_effort": "low",
     "temperature": 0
   },
+  "opposing_claims_note": "Historical competing_collapsed counts are pre-change evidence from before removal of the stored opposing-claim link; current design keeps opposing claims in separate ordinary clusters with no stored relationship.",
   "output_format_diagnosis": {
     "clean_contract_repeats_parsed": "3/3",
     "client_cap_caused_historical_batch_failures": false,

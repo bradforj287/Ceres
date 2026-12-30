@@ -10,6 +10,17 @@ The design goal is not a general knowledge graph. It is the smallest
 durable state that makes independent rediscovery useful without
 creating duplicate work.
 
+**Permanent design principle:** Ceres Lite stores observations,
+cluster membership, and the minimum operational state necessary for
+coordination. Semantic relationships between clusters are inferred by
+intelligence when needed. Additional persistent relationship types
+require explicit architectural justification and approval. This guard
+prevents reinventing a knowledge graph one feature at a time. The
+removed competing-claim link was architectural residue from the
+original graph design's `contradicts` edge, preserved during cleanup;
+keeping opposing claims separate does not require a persistent
+bidirectional relationship.
+
 ## Roles
 
 ### Observers: write-only
@@ -59,7 +70,7 @@ similar, and near-identical identifiers can refer to different
 things. The agent must separately ask:
 
 - same maintenance issue?
-- do the claims agree, or are they competing?
+- do the claims agree, or do they oppose each other?
 - how much independent support exists?
 - what happened in prior workflow epochs?
 - does this merit a workflow slot now?
@@ -83,7 +94,6 @@ Ceres Lite owns only:
 
 - observation traces;
 - cluster identity and reinforcement;
-- competing-claim links;
 - dispatch/defer judgment;
 - workflow association and epoch identity;
 - cooldown, suppression, recurrence, and outcome history.
@@ -117,7 +127,6 @@ A cluster is the durable identity of one accumulating signal. It has:
 - reinforcement count and distinct-author count;
 - first/latest evidence and expiry;
 - decision state and rationale;
-- competing cluster links;
 - current workflow association, epoch, and idempotency key;
 - cooldown, next-review, outcome, and drop-count state.
 
@@ -130,9 +139,8 @@ not be treated as several independent agents.
 The canonical decision is one structured record per issue:
 
 - observation IDs;
-- action: `create`, `join`, `preserve_competing`, `existing`, or
-  `unresolved`;
-- summary for a new or competing cluster;
+- action: `create`, `join`, `existing`, or `unresolved`;
+- summary for a new cluster;
 - target cluster for join/existing decisions;
 - disposition: `dispatch`, `defer`, or `unresolved`;
 - title when dispatching;
@@ -187,10 +195,13 @@ external_namespace + external_link_id
 ```
 
 Both fields are optional, but they are both-or-neither. The pair is
-unique. Reinserting the same pair returns the existing observation
-idempotently. A newly inserted linked observation starts as a
-cluster of one awaiting judgment; independent unlinked traces can
-later join and reinforce it.
+unique. Observation insertion, dedicated cluster creation, and
+assignment commit atomically. Reinserting the same pair returns the
+existing observation idempotently; if a pre-atomicity database left
+that observation without its dedicated cluster, replay repairs the
+orphan without duplicating the trace. A newly inserted linked
+observation starts as a cluster of one awaiting judgment;
+independent unlinked traces can later join and reinforce it.
 
 The read API can traverse:
 
@@ -228,22 +239,46 @@ workflow does not decay away while monitoring continues.
 
 These defaults are reference values, not tuned constants.
 
-## Competing claims
+## Opposing claims are ordinary observations
 
-Competing or contradictory claims remain separate clusters linked by
-explicit competition records. For example:
+Opposing claims remain separate ordinary clusters. There is no
+stored relationship, contradiction flag, recall callback, or special
+tool between them. For example:
 
 - “`legacy_status_code` appears unread; remove it”
-- “`legacy_status_code` must be kept; billing reads it”
+- “Billing still reads `legacy_status_code`”
 
-The dispatch payload includes competing clusters and their traces so
-workflow investigators can resolve the conflict with evidence.
-Ceres Lite does not merge opposing claims into one averaged signal
-and does not let a keyword rule silently suppress the other side.
+The consolidator must not merge those traces or count either as
+support for the other. Repeats reinforce only the claim they support.
+The second trace may be deferred if it proposes no independent work;
+it remains searchable evidence.
+
+A dispatch payload contains the dispatched cluster and its supporting
+traces at reservation time. It is not expanded with other clusters,
+and a payload already delivered to a workflow does not change when
+later evidence arrives. Before certification, and again before a
+consequential action if evidence may have changed, workflow
+investigators refresh live evidence themselves. Exact identifier
+lookup (`search_identifier`) scans raw active observations across all
+clusters and pending/unclustered records, matches the identifier as a
+whole token, and returns truthful pagination. Semantic and keyword
+search provide context, but nearest-neighbor ranking can miss a
+counterexample. An empty identifier search is never proof of safe
+removal; investigators verify readers and rollout state against
+authoritative sources and pause/reassess if evidence invalidates
+certification. Recall and cancellation policy belong to the workflow
+system, not Ceres Lite.
 
 Temporal evidence is preserved in member traces. A later migration
 observation can join a cluster, update its summary, and change the
 dispatch rationale without erasing the earlier reader claim.
+
+Existing databases from before this simplification may contain a
+legacy competition table. New schemas do not create it, current code
+does not read or write it, and opening such a database leaves old
+rows untouched. Prior observations, clusters, dispatches, and
+workflow history are preserved. Historical results that mention the
+removed relationship are pre-change evidence.
 
 ## Bounded passes and recovery
 
@@ -272,6 +307,8 @@ Consolidators, workflow investigators, humans, and tooling can read:
 - clusters and observations by ID;
 - filtered cluster/observation lists;
 - semantic and keyword search;
+- exact whole-token identifier search over raw observations,
+  including pending/unclustered records, with pagination;
 - cluster history and workflow epochs;
 - prior workflow outcomes, including expired/suppressed clusters;
 - external-link existence, namespace lists, and full chain;
@@ -288,8 +325,9 @@ mining. That machinery was removed because it was not load-bearing
 for the coordination problem:
 
 - entity identity became a second hard problem beside clustering;
-- edge types encoded distinctions the consolidator can judge from
-  traces and cluster state;
+- edge types, including a stored opposing-claim link, encoded
+  distinctions the consolidator and investigators can judge from
+  traces, cluster state, and exact identifier retrieval;
 - fixed pipelines spent model calls on predetermined stages even
   when complete summaries were already in context;
 - candidate-work derivation duplicated workflow-system ownership;
@@ -305,7 +343,8 @@ leaves semantic judgment to the consolidator and investigators.
 
 Ceres Lite does not provide:
 
-- a general-purpose knowledge graph;
+- a general-purpose knowledge graph or stored semantic
+  relationships between clusters;
 - entity resolution or alias management;
 - claim splitting;
 - automatic candidate-work derivation;

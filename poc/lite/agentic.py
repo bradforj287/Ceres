@@ -287,6 +287,11 @@ class ConsolidatorTools:
                 "next_cursor": next_cursor if next_cursor < len(hits) else None,
                 "complete": next_cursor >= len(hits), "items": items}
 
+    def search_identifier(self, identifier, limit=10, cursor=None):
+        """Exact raw-observation identifier lookup (see LiteStore)."""
+        return self.store.search_identifier(
+            identifier, limit=limit, cursor=cursor)
+
     def inspect_cluster(self, cluster_id):
         c = self.store.get_cluster(self._resolve_cluster_id(cluster_id))
         if not c:
@@ -422,29 +427,6 @@ class ConsolidatorTools:
             self.store.db.rollback()
             raise
         return self.inspect_cluster(cid)
-
-    def preserve_competing(self, observation_id, competing_cluster_id,
-                           summary, reason=""):
-        other = self.store.get_cluster(
-            self._resolve_cluster_id(competing_cluster_id))
-        if not other:
-            return {"error": "competing cluster not found"}
-        created = self.create_cluster(observation_id, summary, reason)
-        for a, b in ((created["id"], other["id"]),
-                     (other["id"], created["id"])):
-            self.store.db.execute(
-                "INSERT OR IGNORE INTO cluster_competition("
-                "cluster_id,competing_cluster_id,reason,created_at) "
-                "VALUES(?,?,?,?)",
-                (a, b, reason or "competing claim", self.store.now()))
-        self.store._event("agentic-consolidator", "cluster",
-                          created["id"],
-                          "competing_cluster_preserved",
-                          {"competing_cluster_id": other["id"],
-                           "reason": reason})
-        self.store.db.commit()
-        return {"created": self.inspect_cluster(created["id"]),
-                "competing_cluster_id": other["id"]}
 
     def update_summary(self, cluster_id, summary, reason=""):
         c = self.store.get_cluster(self._resolve_cluster_id(cluster_id))
@@ -719,8 +701,8 @@ class ConsolidatorTools:
                 continue
             try:
                 reason = op.get("reason") or op.get("rationale") or ""
-                if kind in ("create", "join", "preserve_competing",
-                            "update_summary", "dispatch", "defer") and \
+                if kind in ("create", "join", "update_summary",
+                            "dispatch", "defer") and \
                         not str(reason).strip():
                     raise ValueError(f"{kind} requires a specific reason")
                 if kind == "create":
@@ -753,27 +735,6 @@ class ConsolidatorTools:
                         assigned_in_batch[oid] = cid
                     receipt.update(status="applied", cluster_id=cid,
                                    observation_ids=obs_ids)
-                elif kind == "preserve_competing":
-                    obs_ids = observations_of(op)
-                    validate_observations(obs_ids)
-                    if len(obs_ids) != 1:
-                        raise ValueError(
-                            "preserve_competing takes one observation")
-                    competing = resolve_target(op) or \
-                        op.get("competing_cluster_id")
-                    out = self.preserve_competing(
-                        obs_ids[0], competing,
-                        op.get("summary") or op.get("title") or "",
-                        reason)
-                    if out.get("error"):
-                        raise ValueError(out["error"])
-                    cid = out["created"]["id"]
-                    if op.get("ref"):
-                        refs[op["ref"]] = cid
-                    assigned_in_batch[obs_ids[0]] = cid
-                    receipt.update(status="applied", cluster_id=cid,
-                                   observation_ids=obs_ids,
-                                   competing_cluster_id=competing)
                 elif kind == "update_summary":
                     cid = resolve_target(op)
                     out = self.update_summary(

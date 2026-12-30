@@ -3,8 +3,8 @@
 
 Storage is deliberately small: observations (immutable independent
 traces), clusters (durable signal identity), dispatches (one record
-per workflow epoch), cluster_competition, consolidation_operations
-(batch receipts), and events (append-only audit history).
+per workflow epoch), consolidation_operations (batch receipts),
+and events (append-only audit history).
 
 There are no entities, graph edges, candidate-work derivation rules,
 or fixed consolidation pipeline.  The agentic consolidator chooses
@@ -73,10 +73,6 @@ CREATE TABLE IF NOT EXISTS dispatches(
   reserved_at TEXT NOT NULL, dispatched_at TEXT, outcome_at TEXT,
   created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
   UNIQUE(cluster_id, epoch));
-CREATE TABLE IF NOT EXISTS cluster_competition(
-  cluster_id TEXT NOT NULL, competing_cluster_id TEXT NOT NULL,
-  reason TEXT, created_at TEXT NOT NULL,
-  PRIMARY KEY(cluster_id, competing_cluster_id));
 CREATE TABLE IF NOT EXISTS consolidation_operations(
   op_id TEXT PRIMARY KEY, batch_id TEXT, op_index INTEGER,
   kind TEXT, payload_json TEXT, status TEXT, result_json TEXT,
@@ -186,28 +182,6 @@ class LiteStore:
             raise ValueError(
                 "external_namespace and external_link_id are "
                 "both-or-neither")
-        if external_namespace:
-            prior = self.observation_by_external_link(
-                external_namespace, external_link_id)
-            if prior:
-                return {"id": prior["id"],
-                        "external_namespace": external_namespace,
-                        "external_link_id": external_link_id,
-                        "cluster_id": prior.get("cluster_id"),
-                        "hint": None, "idempotent_replay": True,
-                        "already_inserted": True}
-        existing = self.db.execute(
-            "SELECT text,author FROM observations WHERE id=?",
-            (observation_id,)).fetchone()
-        if existing:
-            if existing["text"] == text and \
-                    existing["author"] == author:
-                return {"id": observation_id, "hint": None,
-                        "idempotent_replay": True}
-            raise ValueError(
-                f"observation id {observation_id} already exists "
-                "with different text/author; observations are "
-                "immutable")
         loc = dict(location or {})
         path = loc.get("path") or loc.get("file_path") or \
             loc.get("directory_path")
@@ -221,30 +195,72 @@ class LiteStore:
         if isinstance(line_range, (list, tuple)):
             line_range = json.dumps(list(line_range))
         ts = created_at or self.now()
-        self.db.execute(
-            "INSERT INTO observations(id,text,author,author_kind,"
-            "provenance_json,embedding,embedding_model,status,"
-            "repository,revision,path,location_kind,line_range,"
-            "symbol,task_context,external_namespace,"
-            "external_link_id,created_at) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (observation_id, text, author, author_kind,
-             json.dumps(provenance or {}),
-             vec_to_blob(self.embedder.encode([text])[0]),
-             self.embedder.name, "active", loc.get("repository"),
-             loc.get("revision"), path, kind, line_range,
-             loc.get("symbol"), loc.get("task_context"),
-             external_namespace, external_link_id, ts))
-        self._event(author, "observation", observation_id, "created", {
-            "external_namespace": external_namespace,
-            "external_link_id": external_link_id,
-            "repository": loc.get("repository"),
-            "revision": loc.get("revision"), "path": path})
-        self.db.commit()
+        embedding = vec_to_blob(self.embedder.encode([text])[0])
+        # External identity is one durable unit: observation, its
+        # dedicated cluster, and the assignment commit together.
+        # BEGIN IMMEDIATE also serializes replay/repair of the same key.
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            if external_namespace:
+                prior = self.observation_by_external_link(
+                    external_namespace, external_link_id)
+                if prior:
+                    cluster_id = prior.get("cluster_id")
+                    repaired = False
+                    if not cluster_id:
+                        # Legacy orphan from before atomic intake:
+                        # repair on replay, never duplicate the trace.
+                        cluster_id = self._create_linked_cluster(prior["id"])
+                        repaired = True
+                    self.db.commit()
+                    return {"id": prior["id"],
+                            "external_namespace": external_namespace,
+                            "external_link_id": external_link_id,
+                            "cluster_id": cluster_id,
+                            "hint": None, "idempotent_replay": True,
+                            "already_inserted": True,
+                            "repaired_orphan": repaired}
+            existing = self.db.execute(
+                "SELECT text,author FROM observations WHERE id=?",
+                (observation_id,)).fetchone()
+            if existing:
+                if existing["text"] == text and \
+                        existing["author"] == author:
+                    self.db.commit()
+                    return {"id": observation_id, "hint": None,
+                            "idempotent_replay": True}
+                raise ValueError(
+                    f"observation id {observation_id} already exists "
+                    "with different text/author; observations are "
+                    "immutable")
+            self.db.execute(
+                "INSERT INTO observations(id,text,author,author_kind,"
+                "provenance_json,embedding,embedding_model,status,"
+                "repository,revision,path,location_kind,line_range,"
+                "symbol,task_context,external_namespace,"
+                "external_link_id,created_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (observation_id, text, author, author_kind,
+                 json.dumps(provenance or {}), embedding,
+                 self.embedder.name, "active", loc.get("repository"),
+                 loc.get("revision"), path, kind, line_range,
+                 loc.get("symbol"), loc.get("task_context"),
+                 external_namespace, external_link_id, ts))
+            self._event(author, "observation", observation_id, "created", {
+                "external_namespace": external_namespace,
+                "external_link_id": external_link_id,
+                "repository": loc.get("repository"),
+                "revision": loc.get("revision"), "path": path})
+            cluster_id = None
+            if external_namespace:
+                # Cluster of one by definition until independent
+                # unlinked traces join it.
+                cluster_id = self._create_linked_cluster(observation_id)
+            self.db.commit()
+        except Exception:
+            self.db.rollback()
+            raise
         if external_namespace:
-            # Cluster of one by definition until independent
-            # unlinked traces join it.
-            cluster_id = self._ensure_linked_cluster(observation_id)
             return {"id": observation_id,
                     "external_namespace": external_namespace,
                     "external_link_id": external_link_id,
@@ -252,7 +268,8 @@ class LiteStore:
                     "already_inserted": False}
         return {"id": observation_id, "hint": None}
 
-    def _ensure_linked_cluster(self, observation_id):
+    def _create_linked_cluster(self, observation_id):
+        """Create/assign dedicated cluster inside caller transaction."""
         row = self.db.execute(
             "SELECT * FROM observations WHERE id=?",
             (observation_id,)).fetchone()
@@ -276,7 +293,6 @@ class LiteStore:
         self._event("system", "cluster", cluster_id, "created", {
             "representative_observation": observation_id,
             "reason": "external-link cluster of one"})
-        self.db.commit()
         return cluster_id
 
     def expire_clusters(self):
@@ -306,10 +322,6 @@ class LiteStore:
         out.pop("embedding", None)
         out["observations"] = self.list_observations(
             cluster_id=row["id"])
-        out["competing_cluster_ids"] = [r[0] for r in self.db.execute(
-            "SELECT competing_cluster_id FROM cluster_competition "
-            "WHERE cluster_id=? ORDER BY competing_cluster_id",
-            (row["id"],))]
         return out
 
     def list_clusters(self, status=None, updated_since=None,
@@ -389,6 +401,48 @@ class LiteStore:
                          "similarity": round(similarity, 4),
                          "cluster_id": row["cluster_id"]})
         return sorted(hits, key=lambda h: -h["score"])[:k]
+
+    def search_identifier(self, identifier, limit=10, cursor=None):
+        """Exact identifier lookup over raw active observations.
+
+        This is deliberately not semantic search and not cluster
+        search: it scans observation text across every cluster and
+        pending/unclustered records, matches the identifier as a
+        whole token, and returns truthful pagination.  Workflow
+        investigators use it to refresh evidence before certification
+        or a consequential action; an empty result is not proof that
+        no reader/use exists in the codebase.
+        """
+        identifier = str(identifier or "").strip()
+        if not identifier:
+            raise ValueError("identifier must be non-empty")
+        limit = max(1, int(limit))
+        offset = int(cursor or 0)
+        if offset < 0:
+            raise ValueError("cursor must be non-negative")
+        pattern = re.compile(
+            r"(?<![A-Za-z0-9_])" + re.escape(identifier) +
+            r"(?![A-Za-z0-9_])")
+        matches = []
+        for row in self.db.execute(
+                "SELECT * FROM observations WHERE status='active' "
+                "AND instr(text, ?) > 0 ORDER BY created_at,id",
+                (identifier,)):
+            if not pattern.search(row["text"]):
+                continue
+            item = dict(row)
+            item.pop("embedding", None)
+            item["provenance"] = _json_loads(
+                item.pop("provenance_json"), {})
+            matches.append(item)
+        page = matches[offset:offset + limit]
+        next_cursor = offset + len(page)
+        return {"identifier": identifier, "total": len(matches),
+                "returned": len(page), "cursor": offset,
+                "next_cursor": (next_cursor
+                                if next_cursor < len(matches) else None),
+                "complete": next_cursor >= len(matches),
+                "items": page}
 
     def search_clusters(self, query_text, k=10):
         seen, out = set(), []
@@ -517,18 +571,6 @@ class LiteStore:
                         "created_at", "status", "repository",
                         "revision", "path", "location_kind",
                         "line_range", "symbol")})
-        competing = []
-        for competing_id in cluster["competing_cluster_ids"]:
-            other = self.get_cluster(competing_id)
-            if other:
-                competing.append({
-                    "cluster_id": other["id"],
-                    "cluster_guid": other["guid"],
-                    "representative": other["representative_text"],
-                    "observations": [
-                        {"id": o["id"], "text": o["text"],
-                         "author": o["author"]}
-                        for o in other["observations"]]})
         latest = max((o["created_at"] for o in supporting),
                      default=None)
         return {
@@ -540,7 +582,6 @@ class LiteStore:
             "title": row["title"],
             "representative": cluster["representative_text"],
             "supporting_observations": supporting,
-            "competing_clusters": competing,
             "reinforcement": cluster["reinforcement"],
             "distinct_authors": cluster["distinct_authors"],
             "freshness": {

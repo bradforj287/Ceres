@@ -5,7 +5,7 @@ A. Agent-selected retrieval/dispatch:
    - small fixture: read all summaries, group paraphrases, zero
      semantic searches;
    - larger fixture: choose how to locate a buried match among many
-     clusters; opposing claim preserved separately; high-impact
+     clusters; opposing claim kept in a separate ordinary cluster; high-impact
      singleton dispatched; heavily repeated weak signal deferred.
    Embeddings are available in both.  Playbook, tool calls, selected
    cluster IDs, dispatch/defer decisions and rationales are saved.
@@ -102,6 +102,16 @@ def large_fixture(model_factory, embedder, n_noise=60):
                         f"pixel (report {i})", f"agent:weak-{i}")
         tools.join_cluster(oid, weak, "seed repeated weak signal")
     tools.defer(weak, "seed fixture: weak signal previously deferred")
+    # Make the buried match deterministically absent from the first
+    # prepared summary page (same-timestamp UUID order is random):
+    # retrieval, not luck, must locate it.  Weak stays recent.
+    store.db.execute(
+        "UPDATE clusters SET updated_at=? WHERE id=?",
+        ("2026-12-01T12:00:00+00:00", buried))
+    store.db.execute(
+        "UPDATE clusters SET updated_at=? WHERE id=?",
+        ("2027-01-01T12:00:01+00:00", weak))
+    store.db.commit()
     # Batch: buried paraphrase, opposing claim, high-impact singleton.
     store.observe("obs:buried",
                "when storage fills up, queued retries vanish without "
@@ -130,7 +140,7 @@ def large_fixture(model_factory, embedder, n_noise=60):
         if singleton_cluster_id else {}
     checks = {
         "buried_match_found": obs["obs:buried"]["cluster_id"] == buried,
-        "opposing_preserved_separate":
+        "opposing_separate_cluster":
             obs["obs:opposing"]["cluster_id"] not in (None, buried),
         "singleton_dispatched":
             singleton.get("workflow_state") == "open",
@@ -138,7 +148,9 @@ def large_fixture(model_factory, embedder, n_noise=60):
             weak_cluster.get("dispatch_decision") == "defer" and
             not weak_cluster.get("workflow_id"),
         "used_retrieval_tool": any(
-            c["tool"] in ("search_meaning", "search_keyword")
+            c["tool"] in ("search_meaning", "search_keyword",
+                          "search_identifier",
+                          "list_cluster_summaries")
             for c in result["tool_calls"]),
     }
     return {"fixture": "large", "n_noise_clusters": n_noise,
@@ -185,13 +197,12 @@ def scripted_factory(name, ids):
                   "cluster_id": buried,
                   "reason": "same silent-drop issue, agreeing"},
          "reason": "buried paraphrase found"},
-        {"tool": "preserve_competing",
+        {"tool": "create_cluster",
          "args": {"observation_id": "obs:opposing",
-                  "competing_cluster_id": buried,
                   "summary": "retry-queue dropping on disk full is "
                              "intentional backpressure",
-                  "reason": "same issue, opposing claim; preserve"},
-         "reason": "competing claim must not merge"},
+                  "reason": "opposing claim; ordinary separate cluster"},
+         "reason": "opposing claim must not merge"},
         {"tool": "create_cluster",
          "args": {"observation_id": "obs:singleton",
                   "summary": "revoked auth tokens never expire",
@@ -252,7 +263,7 @@ def scripted_factory(name, ids):
                         "observation_ids": ["obs:opposing"],
                         "action": "existing", "target": opposing,
                         "disposition": "defer",
-                        "rationale": "competing intentional-backpressure claim preserved; no dispatch until investigators resolve"})
+                        "rationale": "opposing intentional-backpressure claim kept separate; no dispatch until investigators resolve"})
                 return json.dumps({
                     "tool": "submit_decisions",
                     "args": {"batch_id": "large-fixture-final",

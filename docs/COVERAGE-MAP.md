@@ -13,10 +13,10 @@ Current retained suite:
 python3 -m unittest poc.tests.test_ceres_lite
 ```
 
-45 tests cover schema/intake, external identity, clustering and
-competing claims, dispatch/outcomes, batch receipts and recovery,
-contract/adapter malformed input, acceptance fixtures, and structured
-producers.
+50 tests cover schema/intake, external identity and atomicity,
+clustering and ordinary opposing claims, exact identifier retrieval,
+dispatch/outcomes, batch receipts and recovery, contract/adapter
+malformed input, acceptance fixtures, and structured producers.
 
 ## Disposition summary
 
@@ -36,8 +36,14 @@ Cleanup added explicit tests for:
 - schema containing no entities, edges view, or candidate work table;
 - legacy line input rejected without mutation;
 - malformed JSON and malformed native-tool arguments without mutation;
-- competing-claim links appearing in dispatch payloads;
-- missing competing target not partially mutating state;
+- opposing claims in separate ordinary clusters in both arrival
+  orders, repeats reinforcing only their own claim, and no stored
+  relationship/tool/payload expansion;
+- late Billing evidence found by complete paginated exact identifier
+  lookup before clustering, with investigator refresh/pause during
+  open and `not_yet` workflows;
+- legacy competition rows left untouched and unread;
+- external-key interruption rollback/retry and legacy orphan repair;
 - completed-epoch callback replay idempotence;
 - post-`done` recurrence requiring two new traces;
 - model outage preserving work and recovering next pass;
@@ -86,7 +92,7 @@ observations plus agentic consolidation.
 - `test_completeness_truthful_in_final_prompt` (ReferenceImplementationContractTest)
 - `test_retry_instruction_delivered_and_no_replay` (ReferenceImplementationContractTest)
 - `test_context_complete_records_omission_and_reread_after_eviction` (ReferenceImplementationContractTest)
-- `test_structured_decisions_competing_and_unresolved` (ReferenceImplementationContractTest)
+- `test_structured_decisions_opposing_and_unresolved` (renamed; ordinary create) (ReferenceImplementationContractTest)
 - `test_canonical_playbook_has_no_local_output_hacks` (ReferenceImplementationContractTest)
 - `test_native_tool_call_beats_accompanying_prose` (ReferenceImplementationContractTest)
 - `test_word_cap_rejects` (TestIntake)

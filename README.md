@@ -15,12 +15,23 @@ independent agents
   ▼
 Ceres Lite store ──► agentic consolidator
   ▲                    │ clusters paraphrases
-  │                    │ preserves competing claims
+  │                    │ keeps opposing claims separate
   │                    │ dispatches or defers with rationale
   │                    ▼
 workflow outcomes ◄── generic workflow system
                        investigates, certifies, executes
 ```
+
+**Permanent design principle:** Ceres Lite stores observations,
+cluster membership, and the minimum operational state necessary for
+coordination. Semantic relationships between clusters are inferred by
+intelligence when needed. Additional persistent relationship types
+require explicit architectural justification and approval. This guard
+prevents reinventing a knowledge graph one feature at a time. The
+removed competing-claim link was architectural residue from the
+original graph design's `contradicts` edge, preserved during cleanup;
+keeping opposing claims separate does not require a persistent
+bidirectional relationship.
 
 The consolidator is an agent, not a fixed pipeline. It receives a
 bounded batch and truthfully-labelled context, chooses whether
@@ -77,7 +88,7 @@ python3 poc/lite/agentic_eval.py
 The acceptance fixtures are also scripted by default. The small
 fixture groups paraphrases from complete summaries with zero semantic
 searches. The large fixture locates a buried match among noise
-clusters, preserves an opposing claim separately, dispatches a
+clusters, keeps an opposing claim in a separate ordinary cluster, dispatches a
 high-impact singleton, and defers a heavily repeated weak signal.
 
 ## Model mode
@@ -117,7 +128,7 @@ scaffolding, explicitly non-semantic.
 - [Evidence and limits](docs/EVIDENCE.md) — measured results,
   scripted versus inference evidence, and open gaps.
 - [Coverage map](docs/COVERAGE-MAP.md) — accounting for the 134
-  pre-cleanup tests.
+  pre-cleanup tests and later behavior changes.
 - [Compact evidence data](poc/lite/evidence.json) — sanitized
   numbers behind the evidence summary.
 

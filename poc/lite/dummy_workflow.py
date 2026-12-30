@@ -56,8 +56,7 @@ class DummyWorkflowSystem:
         text = " ".join(
             [wf["payload"].get("representative") or ""] +
             [o.get("text", "") for o in
-             wf["payload"].get("supporting_observations", [])] +
-            [str(d) for d in wf["payload"].get("competing_clusters", [])]).lower()
+             wf["payload"].get("supporting_observations", [])]).lower()
         if re.search(r"permanent|must be kept|do not remove|"
                      r"still reads|still read", text):
             outcome = {"state": "completed", "disposition": "no_action",

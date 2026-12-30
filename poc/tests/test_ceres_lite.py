@@ -3,7 +3,7 @@
 
 These tests cover the retained architecture only: write-only
 observation intake, agent-selected clustering/dispatch, durable
-receipts and recovery, competing claims, decay/cooldowns, external
+receipts and recovery, ordinary opposing claims, decay/cooldowns, external
 identity, and the generic workflow boundary.  Historical full-Ceres
 and fixed-pipeline behavior is accounted for in
 docs/COVERAGE-MAP.md, not recreated here.
@@ -81,11 +81,11 @@ class SchemaAndIntakeTest(StoreTestCase):
         self.assertEqual(
             {name for name, kind in rows.items() if kind == "table"},
             {"observations", "clusters", "dispatches",
-             "cluster_competition", "consolidation_operations",
-             "events"})
+             "consolidation_operations", "events"})
         self.assertNotIn("entities", rows)
         self.assertNotIn("edges", rows)
         self.assertNotIn("work_items", rows)
+        self.assertNotIn("cluster_competition", rows)
 
     def test_observation_id_immutable_and_replay_idempotent(self):
         self.observe("obs:1", "One claim.", "agent:a")
@@ -250,6 +250,61 @@ class ExternalIdentityTest(StoreTestCase):
                 "'2027-01-01T00:00:00+00:00','knob-removal','x')")
 
 
+    def test_external_insert_interrupt_rolls_back_then_retry(self):
+        original_event = self.store._event
+
+        def interrupt(actor, object_type, object_id, action,
+                      detail=None):
+            if object_type == "cluster" and action == "created":
+                raise RuntimeError("simulated interrupt between writes")
+            return original_event(
+                actor, object_type, object_id, action, detail)
+
+        with mock.patch.object(self.store, "_event", interrupt):
+            with self.assertRaises(RuntimeError):
+                self.observe(
+                    "obs:k1", "Remove knob X", "workflow:k",
+                    external_namespace="knob-removal",
+                    external_link_id="X")
+        self.reopen()
+        self.assertEqual(self.store.stats()["observations"], 0)
+        self.assertEqual(self.store.stats()["clusters"], 0)
+        inserted = self.observe(
+            "obs:k1", "Remove knob X", "workflow:k",
+            external_namespace="knob-removal", external_link_id="X")
+        self.assertEqual(self.store.stats()["observations"], 1)
+        self.assertEqual(self.store.stats()["clusters"], 1)
+        chain = self.store.get_observation_by_external_link(
+            "knob-removal", "X")
+        self.assertEqual(chain["observation"]["id"], "obs:k1")
+        self.assertEqual(chain["cluster"]["id"],
+                         inserted["cluster_id"])
+
+    def test_external_legacy_orphan_repaired_on_replay(self):
+        self.observe("obs:legacy", "Remove knob Y", "workflow:k")
+        self.store.db.execute(
+            "UPDATE observations SET external_namespace=?,"
+            "external_link_id=?,cluster_id=NULL WHERE id=?",
+            ("knob-removal", "Y", "obs:legacy"))
+        self.store.db.commit()
+        self.reopen()
+        replay = self.observe(
+            "obs:rerun", "Remove knob Y", "workflow:k",
+            external_namespace="knob-removal", external_link_id="Y")
+        self.assertTrue(replay["already_inserted"])
+        self.assertTrue(replay["repaired_orphan"])
+        self.assertEqual(replay["id"], "obs:legacy")
+        self.assertTrue(replay["cluster_id"])
+        self.assertEqual(self.store.stats()["observations"], 1)
+        self.assertEqual(self.store.stats()["clusters"], 1)
+        again = self.observe(
+            "obs:rerun-2", "Remove knob Y", "workflow:k",
+            external_namespace="knob-removal", external_link_id="Y")
+        self.assertEqual(again["cluster_id"], replay["cluster_id"])
+        self.assertFalse(again["repaired_orphan"])
+        self.assertEqual(self.store.stats()["clusters"], 1)
+
+
 class ClusterBehaviorTest(StoreTestCase):
     def test_cluster_reinforcement_authors_ttl_and_query_api(self):
         cluster_id = self.make_cluster(
@@ -280,38 +335,248 @@ class ClusterBehaviorTest(StoreTestCase):
         self.assertEqual(hits[0]["id"], "obs:1")
         self.assertIn("obs:2", [h["id"] for h in hits])
 
-    def test_competing_claims_preserved_linked_and_in_payload(self):
+    def test_opposing_claims_are_ordinary_separate_clusters(self):
         remove_id = self.make_cluster(
             "obs:1", "legacy_status_code appears unread", "agent:a",
             "legacy_status_code appears unread")
         self.observe(
             "obs:2", "legacy_status_code must be kept; billing reads it",
             "agent:b")
-        preserved = self.tools.preserve_competing(
-            "obs:2", remove_id,
-            "legacy_status_code must be kept",
-            "same issue, opposing claim")
-        keep_id = preserved["created"]["id"]
+        keep_id = self.tools.create_cluster(
+            "obs:2", "legacy_status_code must be kept",
+            "opposing claim; ordinary separate cluster")["id"]
         self.assertNotEqual(remove_id, keep_id)
-        self.assertEqual(
-            self.store.get_cluster(remove_id)["competing_cluster_ids"],
-            [keep_id])
-        self.assertEqual(
-            self.store.get_cluster(keep_id)["competing_cluster_ids"],
-            [remove_id])
+        self.assertNotIn("competing_cluster_ids",
+                         self.store.get_cluster(remove_id))
+        self.assertNotIn("competing_cluster_ids",
+                         self.store.get_cluster(keep_id))
         dispatched = self.dispatch_cluster(remove_id)
-        competing = dispatched["payload"]["competing_clusters"]
-        self.assertEqual(competing[0]["cluster_id"], keep_id)
-        self.assertIn("must be kept", competing[0]["representative"])
-
-    def test_preserve_competing_missing_target_does_not_mutate(self):
-        self.observe("obs:1", "keep the flag", "agent:a")
-        result = self.tools.preserve_competing(
-            "obs:1", "cluster:missing", "keep the flag", "opposing")
+        self.assertNotIn("competing_clusters", dispatched["payload"])
+        self.assertEqual(
+            [o["id"] for o in
+             dispatched["payload"]["supporting_observations"]],
+            ["obs:1"])
+        # Removed tool/action are unknown and mutate nothing.
+        self.observe("obs:3", "another reader claim", "agent:c")
+        result = self.tools.call("preserve_competing", {
+            "observation_id": "obs:3",
+            "competing_cluster_id": remove_id,
+            "summary": "another reader claim", "reason": "opposing"})
         self.assertIn("error", result)
         self.assertIsNone(
-            self.store.get_observation("obs:1")["cluster_id"])
-        self.assertEqual(self.store.stats()["clusters"], 0)
+            self.store.get_observation("obs:3")["cluster_id"])
+        rejected = self.tools.submit_decisions([{
+            "ref": "bad", "observation_ids": ["obs:3"],
+            "action": "preserve_competing",
+            "competing_target": remove_id,
+            "summary": "another reader claim",
+            "disposition": "defer", "rationale": "opposing"}],
+            batch_id="removed-action")
+        self.assertIn("error", rejected)
+        self.assertIsNone(
+            self.store.get_observation("obs:3")["cluster_id"])
+
+    def test_opposing_reports_both_orders_reinforce_only_own_claim(self):
+        for order in ("remove-first", "keep-first"):
+            with self.subTest(order=order):
+                store = LiteStore(":memory:", get_embedder("hash"))
+                store.set_clock("2027-01-01T12:00:00+00:00")
+                tools = ConsolidatorTools(store, DummyWorkflowSystem())
+                claims = {
+                    "remove": (
+                        "legacy_status_code appears unread",
+                        "legacy_status_code appears unread"),
+                    "keep": (
+                        "Billing still reads legacy_status_code",
+                        "Billing still reads legacy_status_code"),
+                }
+                sequence = (("remove", "keep") if order == "remove-first"
+                            else ("keep", "remove"))
+                clusters = {}
+                for index, claim in enumerate(sequence):
+                    oid = f"obs:{claim}:1"
+                    store.observe(
+                        oid, claims[claim][0], f"agent:{claim}",
+                        location={"repository": "app",
+                                  "revision": f"rev-{index}",
+                                  "path": f"src/{claim}.py"})
+                    clusters[claim] = tools.create_cluster(
+                        oid, claims[claim][1],
+                        "ordinary claim cluster")["id"]
+                for claim in ("remove", "keep"):
+                    oid = f"obs:{claim}:2"
+                    store.observe(oid, claims[claim][0],
+                                  f"agent:{claim}-repeat")
+                    tools.join_cluster(
+                        oid, clusters[claim],
+                        "repeat supports only its own claim")
+                self.assertNotEqual(clusters["remove"], clusters["keep"])
+                for claim in ("remove", "keep"):
+                    cluster = store.get_cluster(clusters[claim])
+                    self.assertEqual(cluster["reinforcement"], 2)
+                    self.assertEqual(
+                        {o["id"] for o in cluster["observations"]},
+                        {f"obs:{claim}:1", f"obs:{claim}:2"})
+                    first = store.get_observation(f"obs:{claim}:1")
+                    self.assertEqual(first["path"], f"src/{claim}.py")
+                    self.assertTrue(first["revision"].startswith("rev-"))
+                store.close()
+
+    def test_exact_identifier_search_raw_pending_paginated(self):
+        self.observe("obs:1", "legacy_status_code appears unread",
+                     "agent:a")
+        cluster_id = self.tools.create_cluster(
+            "obs:1", "legacy_status_code appears unread", "signal")["id"]
+        self.observe("obs:2", "Billing still reads legacy_status_code",
+                     "agent:b")  # pending/unclustered
+        self.observe("obs:3", "legacy_status_code_v2 is a different flag",
+                     "agent:c")
+        first = self.store.search_identifier(
+            "legacy_status_code", limit=1)
+        self.assertEqual(
+            (first["total"], first["returned"], first["complete"]),
+            (2, 1, False))
+        second = self.store.search_identifier(
+            "legacy_status_code", limit=1,
+            cursor=first["next_cursor"])
+        self.assertEqual(
+            (second["total"], second["returned"], second["complete"],
+             second["next_cursor"]), (2, 1, True, None))
+        self.assertEqual(
+            [first["items"][0]["id"], second["items"][0]["id"]],
+            ["obs:1", "obs:2"])
+        self.assertEqual(first["items"][0]["cluster_id"], cluster_id)
+        self.assertIsNone(second["items"][0]["cluster_id"])
+        via_tool = self.tools.search_identifier(
+            "legacy_status_code", limit=10)
+        self.assertTrue(via_tool["complete"])
+        self.assertEqual(via_tool["total"], 2)
+
+    def test_late_billing_evidence_refresh_open_and_not_yet(self):
+        for workflow_state in ("open", "not_yet"):
+            with self.subTest(workflow_state=workflow_state):
+                tmp = tempfile.TemporaryDirectory()
+                db_path = os.path.join(tmp.name, "lite.db")
+                store = LiteStore(db_path, get_embedder("hash"))
+                store.set_clock("2027-01-01T12:00:00+00:00")
+                workflow = DummyWorkflowSystem()
+                tools = ConsolidatorTools(store, workflow)
+                store.observe(
+                    "obs:1", "I found no readers of legacy_status_code",
+                    "agent:a", location={"repository": "app",
+                                         "revision": "r1",
+                                         "path": "src/flags.py"})
+                remove_id = tools.create_cluster(
+                    "obs:1", "legacy_status_code appears unread",
+                    "removal signal")["id"]
+                store.observe(
+                    "obs:2", "The old status flag legacy_status_code "
+                             "appears unused", "agent:b")
+                tools.join_cluster("obs:2", remove_id, "agreeing trace")
+                dispatched = tools.dispatch(
+                    remove_id, "Investigate removing legacy_status_code",
+                    "two independent traces")
+                dispatch_id = dispatched["payload"]["dispatch_id"]
+                if workflow_state == "not_yet":
+                    apply_outcome(store, dispatch_id, {
+                        "state": "not_yet",
+                        "reason": "waiting on rollout",
+                        "next_review_at": "2027-03-01T00:00:00+00:00"})
+                # Ten repeated supporting reports after dispatch.
+                for i in range(10):
+                    oid = f"obs:repeat-{i}"
+                    store.observe(
+                        oid, "legacy_status_code appears unread",
+                        f"agent:repeat-{i}")
+                    tools.join_cluster(oid, remove_id, "repeat support")
+                reinforcement_before = store.get_cluster(
+                    remove_id)["reinforcement"]
+                store.observe(
+                    "obs:3", "Billing still reads legacy_status_code",
+                    "agent:billing",
+                    location={"repository": "app", "revision": "r2",
+                              "path": "src/billing.py"})
+                # Complete paginated exact lookup before O3 clustered.
+                found, cursor = [], None
+                while True:
+                    page = store.search_identifier(
+                        "legacy_status_code", limit=5, cursor=cursor)
+                    found.extend(page["items"])
+                    if page["complete"]:
+                        break
+                    cursor = page["next_cursor"]
+                self.assertEqual(page["total"], 13)
+                self.assertEqual(len(found), 13)
+                late = next(o for o in found if o["id"] == "obs:3")
+                self.assertIsNone(late["cluster_id"])
+                self.assertEqual(late["path"], "src/billing.py")
+                # Simulated investigator refresh: pause for verification.
+                investigator_decision = (
+                    "pause_for_verification" if any(
+                        "still reads" in o["text"] for o in found)
+                    else "proceed")
+                self.assertEqual(investigator_decision,
+                                 "pause_for_verification")
+                self.assertEqual(workflow.created_count, 1)
+                self.assertEqual(
+                    store.get_cluster(remove_id)["workflow_state"],
+                    workflow_state)
+                self.assertEqual(
+                    store.get_cluster(remove_id)["reinforcement"],
+                    reinforcement_before)
+                payload = store.dispatch_payload(dispatch_id)
+                self.assertNotIn("competing_clusters", payload)
+                # Consolidate late evidence as an ordinary cluster.
+                keep_id = tools.create_cluster(
+                    "obs:3", "Billing still reads legacy_status_code",
+                    "opposing evidence, ordinary cluster")["id"]
+                tools.defer(keep_id,
+                            "evidence for investigator; no second "
+                            "removal workflow")
+                store.observe(
+                    "obs:4", "Billing still reads legacy_status_code",
+                    "agent:billing-2")
+                tools.join_cluster("obs:4", keep_id,
+                                   "repeat supports reader claim only")
+                self.assertEqual(
+                    store.get_cluster(remove_id)["reinforcement"],
+                    reinforcement_before)
+                self.assertEqual(
+                    store.get_cluster(keep_id)["reinforcement"], 2)
+                store.close()
+                store = LiteStore(db_path, get_embedder("hash"))
+                store.set_clock("2027-01-02T12:00:00+00:00")
+                self.assertEqual(
+                    store.get_cluster(remove_id)["workflow_state"],
+                    workflow_state)
+                self.assertEqual(
+                    {o["id"] for o in
+                     store.get_cluster(keep_id)["observations"]},
+                    {"obs:3", "obs:4"})
+                self.assertEqual(workflow.created_count, 1)
+                store.close()
+                tmp.cleanup()
+
+    def test_legacy_competition_table_rows_untouched_not_read(self):
+        cluster_id = self.make_cluster()
+        self.store.db.execute(
+            "CREATE TABLE cluster_competition(cluster_id TEXT, "
+            "competing_cluster_id TEXT, reason TEXT, created_at TEXT)")
+        self.store.db.execute(
+            "INSERT INTO cluster_competition VALUES(?,?,?,?)",
+            (cluster_id, "cluster:legacy", "pre-change link",
+             "2026-12-30T00:00:00+00:00"))
+        self.store.db.commit()
+        self.reopen()
+        rows = self.store.db.execute(
+            "SELECT cluster_id,competing_cluster_id,reason "
+            "FROM cluster_competition").fetchall()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0][2], "pre-change link")
+        self.assertNotIn("competing_cluster_ids",
+                         self.store.get_cluster(cluster_id))
+        dispatched = self.dispatch_cluster(cluster_id)
+        self.assertNotIn("competing_clusters", dispatched["payload"])
 
     def test_agent_can_false_split_lookalikes_and_dispatch_arbitrary(self):
         self.observe("obs:1", "KDTreeStats records build statistics",
@@ -617,7 +882,7 @@ class BatchAndRecoveryTest(StoreTestCase):
                          ["already_applied", "already_applied"])
         self.assertEqual(self.workflow.created_count, 1)
 
-    def test_structured_decisions_competing_and_unresolved(self):
+    def test_structured_decisions_opposing_and_unresolved(self):
         self.observe("obs:1", "remove legacy flag", "agent:a")
         self.observe("obs:2", "keep legacy flag", "agent:b")
         self.observe("obs:3", "unclear helper", "agent:c")
@@ -627,8 +892,7 @@ class BatchAndRecoveryTest(StoreTestCase):
              "disposition": "dispatch", "title": "Investigate removal",
              "rationale": "unread signal"},
             {"ref": "keep", "observation_ids": ["obs:2"],
-             "action": "preserve_competing",
-             "competing_target": "remove",
+             "action": "create",
              "summary": "keep legacy flag",
              "disposition": "unresolved",
              "rationale": "opposing claim needs investigation"},
@@ -644,10 +908,9 @@ class BatchAndRecoveryTest(StoreTestCase):
         remove = self.store.get_observation("obs:1")
         self.assertTrue(keep["cluster_id"])
         self.assertNotEqual(keep["cluster_id"], remove["cluster_id"])
-        self.assertEqual(
-            self.store.get_cluster(remove["cluster_id"])
-            ["competing_cluster_ids"],
-            [keep["cluster_id"]])
+        self.assertNotIn(
+            "competing_cluster_ids",
+            self.store.get_cluster(remove["cluster_id"]))
 
     def test_compact_summaries_pagination_complete_flag(self):
         for i in range(3):
@@ -1044,7 +1307,7 @@ class AcceptanceFixtureTest(unittest.TestCase):
         self.assertTrue(all(report["checks"].values()),
                         report["checks"])
 
-    def test_large_fixture_dispatch_defer_and_competing(self):
+    def test_large_fixture_dispatch_defer_and_opposing(self):
         report = large_fixture(scripted_factory, get_embedder("hash"))
         self.assertTrue(all(report["checks"].values()),
                         report["checks"])
