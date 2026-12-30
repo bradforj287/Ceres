@@ -24,8 +24,9 @@ class LiteTest(unittest.TestCase):
             "create|new1|O1,O2|summary|reason\n"
             "dispatch|new1|title|reason")
         self.assertEqual(action["tool"], "apply_consolidation")
-        self.assertEqual(action["args"]["operations"][0][2],
-                         ["O1", "O2"])
+        self.assertEqual(
+            action["args"]["operations"][0]["observations"],
+            ["O1", "O2"])
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -258,7 +259,7 @@ class TestExternalWorkflow(unittest.TestCase):
     setUp = LiteTest.setUp
     tearDown = LiteTest.tearDown
     consolidate = LiteTest.consolidate
-    """Candidate work for an external investigator/executor (the maintainer,
+    """Candidate work for an external investigator/executor (
     2026-12-29): dispatch, open/completed/not_yet workflow states,
     rejection feedback + suppression, post-dispatch recall."""
 
@@ -381,7 +382,7 @@ class TestExternalWorkflow(unittest.TestCase):
 
 
 class TestArbitraryFirst(unittest.TestCase):
-    """Arbitrary observations are the load-bearing path (the maintainer,
+    """Arbitrary observations are the load-bearing path (
     2026-12-29): no structured-signal gate, false-split bias."""
     setUp = LiteTest.setUp
     tearDown = LiteTest.tearDown
@@ -836,7 +837,7 @@ class AgenticConsolidatorTest(unittest.TestCase):
 
 
 class BatchRecoveryTest(unittest.TestCase):
-    """Astra P0.1/P0.2: batch action + recover unfinished decisions."""
+    """External review P0.1/P0.2: batch action + recover unfinished decisions."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -974,6 +975,7 @@ class BatchRecoveryTest(unittest.TestCase):
              "reason": "cluster first"},
             '{"tool":"apply_consolidation","args":{"operations":[',  # truncated
             '{"tool":"apply_consolidation","args":{"operations":[',  # retry truncated
+            '{"tool":"apply_consolidation","args":{"operations":[',  # bounded retry exhausted
         ])
         first = AgenticConsolidator(
             self.kg, model, workflow_system=workflow).run()
@@ -1180,3 +1182,247 @@ class CompositeExternalLinkTests(unittest.TestCase):
         self.assertEqual(chain["observation"]["id"], "obs:1")
         self.assertIsNotNone(chain["cluster"])
         self.assertFalse(chain["workflow"]["linked"])
+
+
+class ReferenceImplementationContractTest(unittest.TestCase):
+    """Dec 30 review: pristine contract, truthful context, safe retry."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = os.path.join(self.tmp.name, "lite.db")
+        self.kg = lite.LiteKG(self.db, kgmod.get_embedder("hash"))
+        self.kg.set_clock("2027-01-01T12:00:00+00:00")
+
+    def tearDown(self):
+        self.kg.db.close()
+        self.tmp.cleanup()
+
+    def reopen(self):
+        self.kg.db.close()
+        self.kg = lite.LiteKG(self.db, kgmod.get_embedder("hash"))
+        self.kg.set_clock("2027-01-01T12:00:00+00:00")
+
+    def seed_clusters(self, count):
+        tools = ConsolidatorTools(self.kg)
+        ids = []
+        for i in range(count):
+            oid = f"seed:{i}"
+            self.kg.observe(oid, f"seed signal {i}", "agent:seed")
+            cid = tools.create_cluster(
+                oid, f"seed signal {i}", "seed")["id"]
+            tools.defer(cid, "seed decision")
+            ids.append(cid)
+        return ids
+
+    def test_completeness_truthful_in_final_prompt(self):
+        from lite.agentic import AgenticConsolidator, ScriptedModel
+        ids = self.seed_clusters(23)
+        self.kg.observe("obs:new", "new distinct signal", "agent:a")
+        model = ScriptedModel([
+            {"tool": "submit_decisions", "args": {
+                "batch_id": "complete-context",
+                "decisions": [{
+                    "ref": "new", "observation_ids": ["obs:new"],
+                    "action": "create", "summary": "new distinct signal",
+                    "disposition": "defer",
+                    "rationale": "weak singleton"}]},
+             "reason": "complete context supplied"},
+            {"tool": "finish", "args": {"summary": "done"},
+             "reason": "decided"},
+        ])
+        result = AgenticConsolidator(
+            self.kg, model, workflow_system=DummyWorkflowSystem(),
+            max_unclustered=10).run()
+        prompt = model.prompts[0]
+        for cid in ids:
+            self.assertIn(cid, prompt)
+        history = result["prepared_context"]["cluster_history"]
+        self.assertEqual(
+            (history["state"], history["total"],
+             history["returned"], history["complete"],
+             history["next_cursor"]),
+            ("complete", 23, 23, True, None))
+        summarized = agentic.summarize_result(
+            ConsolidatorTools(self.kg).list_cluster_summaries(limit=24))
+        self.assertEqual(len(summarized["items"]), 24)  # + new cluster
+        self.assertTrue(summarized["complete"])
+
+    def test_retry_instruction_delivered_and_no_replay(self):
+        from lite.agentic import AgenticConsolidator, ScriptedModel
+        self.kg.observe("obs:1", "legacy flag unread", "agent:a")
+        workflow = DummyWorkflowSystem()
+        model = ScriptedModel([
+            {"tool": "create_cluster", "args": {
+                "observation_id": "obs:1",
+                "summary": "legacy flag unread", "reason": "signal"},
+             "reason": "cluster"},
+            '{"tool":"submit_decisions","args":{"decisions":[',
+            {"tool": "finish", "args": {"summary": "still pending"},
+             "reason": "try finish"},
+            {"tool": "finish", "args": {"summary": "still pending"},
+             "reason": "try finish again"},
+        ])
+        result = AgenticConsolidator(
+            self.kg, model, workflow_system=workflow).run()
+        self.assertIn("Retry instruction", model.prompts[2])
+        self.assertIn("category=invalid_structure", model.prompts[2])
+        self.assertIn("do not replay", model.prompts[2])
+        self.assertEqual(result["outstanding"]["awaiting_judgment"], 1)
+        self.assertEqual(self.kg.db.execute(
+            "SELECT COUNT(*) FROM clusters").fetchone()[0], 1)
+        self.assertEqual(result["diagnostics"][1]["parse_outcome"],
+                         "rejected")
+
+    def test_malformed_batch_rejected_before_mutation_restart_replay(self):
+        tools = ConsolidatorTools(self.kg, DummyWorkflowSystem())
+        self.kg.observe("obs:1", "retry loop stuck", "agent:a")
+        with self.assertRaises(Exception):
+            agentic.parse_model_action(
+                "apply_consolidation bad\n"
+                "create|new1|obs:1|retry loop stuck|signal\n"
+                "dispatch|new1")
+        out = tools.apply_consolidation([
+            {"kind": "create", "ref": "new1",
+             "observations": ["obs:1"], "summary": "retry loop stuck",
+             "reason": "signal"},
+            {"kind": "dispatch", "target": "new1"},
+        ], batch_id="malformed")
+        self.assertEqual(out["error_category"], "invalid_envelope")
+        self.assertEqual(out["receipts"], [])
+        self.assertIsNone(self.kg.get_observation("obs:1")["cluster_id"])
+        self.assertEqual(self.kg.db.execute(
+            "SELECT COUNT(*) FROM clusters").fetchone()[0], 0)
+        self.assertEqual(self.kg.db.execute(
+            "SELECT COUNT(*) FROM consolidation_operations"
+        ).fetchone()[0], 0)
+        self.reopen()
+        tools = ConsolidatorTools(self.kg, DummyWorkflowSystem())
+        valid = tools.submit_decisions([{
+            "ref": "new1", "observation_ids": ["obs:1"],
+            "action": "create", "summary": "retry loop stuck",
+            "disposition": "dispatch", "title": "Investigate retry loop",
+            "rationale": "concrete signal"}], batch_id="valid")
+        self.assertEqual([r["status"] for r in valid["receipts"]],
+                         ["applied", "applied"])
+        replay = tools.submit_decisions([{
+            "ref": "new1", "observation_ids": ["obs:1"],
+            "action": "create", "summary": "retry loop stuck",
+            "disposition": "dispatch", "title": "Investigate retry loop",
+            "rationale": "concrete signal"}], batch_id="valid")
+        self.assertEqual([r["status"] for r in replay["receipts"]],
+                         ["already_applied", "already_applied"])
+
+    def test_context_complete_records_omission_and_reread_after_eviction(self):
+        from lite.agentic import AgenticConsolidator, ScriptedModel
+        self.seed_clusters(3)
+        self.kg.observe("obs:new", "new signal", "agent:a")
+        actions = [{"tool": "list_cluster_summaries",
+                    "args": {"limit": 3}, "reason": "read once"}]
+        for i in range(8):
+            actions.append({
+                "tool": "search_keyword",
+                "args": {"query": f"signal {i} padding " + "x" * 300},
+                "reason": "distinct evidence request"})
+        actions.extend([
+            {"tool": "list_cluster_summaries", "args": {"limit": 3},
+             "reason": "prior result evicted; recover it"},
+            {"tool": "submit_decisions", "args": {
+                "batch_id": "eviction", "decisions": [{
+                    "ref": "new", "observation_ids": ["obs:new"],
+                    "action": "create", "summary": "new signal",
+                    "disposition": "defer", "rationale": "weak"}]},
+             "reason": "decide"},
+            {"tool": "finish", "args": {"summary": "done"},
+             "reason": "decided"},
+        ])
+        model = ScriptedModel(actions)
+        result = AgenticConsolidator(
+            self.kg, model, workflow_system=DummyWorkflowSystem(),
+            history_max_chars=2500).run()
+        list_results = [t["result"] for t in result["transcript"]
+                        if t.get("tool") == "list_cluster_summaries"]
+        self.assertEqual(len(list_results), 2)
+        self.assertNotIn("error", list_results[1])
+        self.assertTrue(any("omitted_history_records" in prompt
+                            for prompt in model.prompts))
+        for prompt in model.prompts:
+            self.assertNotIn("[:6000]", prompt)
+
+    def test_structured_decisions_competing_and_unresolved(self):
+        tools = ConsolidatorTools(self.kg, DummyWorkflowSystem())
+        self.kg.observe("obs:1", "remove legacy flag", "agent:a")
+        self.kg.observe("obs:2", "keep legacy flag", "agent:b")
+        self.kg.observe("obs:3", "unclear helper", "agent:c")
+        out = tools.submit_decisions([
+            {"ref": "remove", "observation_ids": ["obs:1"],
+             "action": "create", "summary": "remove legacy flag",
+             "disposition": "dispatch", "title": "Investigate removal",
+             "rationale": "unread signal"},
+            {"ref": "keep", "observation_ids": ["obs:2"],
+             "action": "preserve_competing", "competing_target": "remove",
+             "summary": "keep legacy flag", "disposition": "unresolved",
+             "rationale": "opposing claim needs investigation"},
+            {"ref": "unclear", "observation_ids": ["obs:3"],
+             "action": "unresolved", "disposition": "unresolved",
+             "rationale": "insufficient evidence"},
+        ], batch_id="structured")
+        self.assertEqual(out["rejected"], 0)
+        self.assertEqual(len(out["unresolved"]), 2)
+        self.assertIsNone(self.kg.get_observation("obs:3")["cluster_id"])
+        keep = self.kg.get_observation("obs:2")
+        self.assertTrue(keep["cluster_id"])
+        self.assertNotEqual(
+            keep["cluster_id"],
+            self.kg.get_observation("obs:1")["cluster_id"])
+
+    def test_canonical_playbook_has_no_local_output_hacks(self):
+        self.assertNotIn("<=3", agentic.PLAYBOOK)
+        self.assertNotIn("<=8 words", agentic.PLAYBOOK)
+        self.assertNotIn("<=6 words", agentic.PLAYBOOK)
+        self.assertNotIn("line protocol", agentic.PLAYBOOK)
+        self.assertIn("submit_decisions", agentic.PLAYBOOK)
+        self.assertIn("complete,\n  empty, or partial", agentic.PLAYBOOK)
+
+    def test_native_tool_call_beats_accompanying_prose(self):
+        from unittest import mock
+        from lite.runtime_adapter import (
+            OpenAICompatibleAdapter, parse_model_action)
+        payload = {
+            "model": "local-model",
+            "choices": [{
+                "finish_reason": "tool_calls",
+                "message": {
+                    "content": "I will submit the decisions now.",
+                    "tool_calls": [{"function": {
+                        "name": "submit_decisions",
+                        "arguments": json.dumps({
+                            "batch_id": "native", "decisions": []})}}],
+                }}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 20,
+                      "total_tokens": 30,
+                      "completion_tokens_details": {
+                          "reasoning_tokens": 5}},
+        }
+
+        class Response:
+            status = 200
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return json.dumps(payload).encode()
+
+        adapter = OpenAICompatibleAdapter(tools=[{"type": "function"}])
+        with mock.patch(
+                "lite.runtime_adapter.urllib.request.urlopen",
+                return_value=Response()):
+            response = adapter("decide")
+        action = parse_model_action(response)
+        self.assertEqual(action["tool"], "submit_decisions")
+        self.assertEqual(response.diagnostics["finish_reason"],
+                         "tool_calls")
+        self.assertEqual(response.diagnostics["reasoning_tokens"], 5)

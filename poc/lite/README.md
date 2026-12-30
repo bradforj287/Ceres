@@ -23,18 +23,24 @@ shared code shared.
   false merges. Work items are candidates for an external
   investigator/executor workflow, not executed by Ceres itself.
 
-Design: `docs/LITE-DESIGN.md` (stigmergic core) and
-`docs/LITE.md` (implementation + comparison results).
+Design: `docs/LITE-DESIGN.md` (stigmergic core),
+`docs/LITE.md` (implementation + comparison results), and
+`docs/LITE-REFERENCE-IMPLEMENTATION.md` (porting walkthrough:
+core / contract / runtime-adapter boundaries).
 
 ## Layout
 
 | File | What |
 |---|---|
 | `core.py` | LiteKG storage + pipeline Consolidator baseline + dispatch/outcome/recall |
-| `agentic.py` | **Primary path:** fully agentic consolidator, playbook + tools, cluster-owned dispatch reservation |
+| `contract.py` | **Canonical agent contract:** playbook, structured decision schema, prepared-context completeness, envelope validation |
+| `agentic.py` | **Primary path:** durable core tools + agent-controlled runner, cluster-owned dispatch reservation |
+| `runtime_adapter.py` | Removable model-runtime adapter: endpoint, output limits, diagnostics, legacy line decoder |
+| `truncation_diagnosis.py` | Sanitized A/B/C/D truncation diagnosis experiments |
 | `agentic_eval.py` | Acceptance fixtures: agent-selected retrieval/dispatch/defer |
 | `taskd_trial.py` | Overlapping-observer realistic trial, raw/pipeline/agentic replay, blind review |
 | `results-batching-recovery.json` | Sanitized batching/recovery evidence: manifest, old vs fair rerun, per-issue rows, failures, token breakdown |
+| `results-reference-implementation.json` | Sanitized Dec 30 diagnosis/clean-contract evidence: serving config, A/B/C/D experiments, per-turn diagnostics, frozen-31 repeats |
 | `demo.py` | Agentic demo (`--path pipeline` for baseline) |
 | `longitudinal.py` | 90-day / 33-checkpoint sim, Lite swapped in |
 | `full_sim.py` | Standing planted-codebase full simulation, Lite |
@@ -53,6 +59,8 @@ SHA-256 in the evidence manifest):
 
 ```bash
 python3 -m unittest poc.tests.test_lite
+python3 poc/lite/demo.py
 python3 poc/lite/agentic_eval.py --judge scripted
+python3 -m unittest poc.tests.test_lite.ReferenceImplementationContractTest
 python3 poc/lite/taskd_trial.py   --observations <frozen-observations.json>   --gold-file <prior-report.json>   --out <out-dir> --judge local --model BAAI/bge-m3 --repeat-batch
 ```

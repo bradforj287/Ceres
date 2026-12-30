@@ -2,7 +2,9 @@
 
 Status: evaluated beside full Ceres, 2026-12-29. Stigmergic-core
 design doc: [`LITE-DESIGN.md`](LITE-DESIGN.md); one-pager:
-[`LITE-ONE-PAGER.md`](LITE-ONE-PAGER.md). the maintainer's direction:
+[`LITE-ONE-PAGER.md`](LITE-ONE-PAGER.md). Porting walkthrough:
+[`LITE-REFERENCE-IMPLEMENTATION.md`](LITE-REFERENCE-IMPLEMENTATION.md)
+(core / canonical contract / removable runtime adapter). Direction:
 the edge types were overkill; simplify while keeping the load-bearing
 invariants. Mission unchanged: validated reference implementation /
 executable specification. No packaging, library, or product work.
@@ -94,7 +96,7 @@ evidence adjudication: competing/uncertain signals are dispatched
   never silently unclaimed; the workflow system decides whether to
   stop, update, or proceed, and its outcome closes the loop.
 
-Typical observation shape (the maintainer's example): "nothing appears to be
+Typical observation shape (example): "nothing appears to be
 reading `legacy_status_code`; we may be able to delete it" — a
 candidate-generating absence claim, not primarily "billing still
 reads it". That phrasing is a deterministic removal signal in the
@@ -103,7 +105,7 @@ reads it") is what blocks or recalls the candidate.
 
 ## Observation write path
 
-- **No pre-write search (lock-in, the maintainer 2026-12-29).**
+- **No pre-write search (lock-in, 2026-12-29).**
   Observation-writing agents write purely from codebase/system-of-
   record reality; they must not read the observation/cluster
   database or base observations on other agents' observations.
@@ -171,11 +173,11 @@ reinforcement/decay, thresholds/quorum, emergent coordination — and
 evolve toward the most efficient, compact fundamental components.
 Full Ceres growing complicated is a warning sign, not a feature.
 
-Assumed already existing: a structured agentic workflow system
+Assumed already existing: an existing structured agentic workflow system
 dispatches high-thinking investigators, double/triple-checks, creates
 diffs/PRs, lands code. Ceres must not rebuild that. The missing
 piece is the organic front end: agents write down arbitrary
-maintenance observations the way the maintainer writes down things he notices
+maintenance observations the way an engineer writes down things they notice
 in a codebase; related observations cluster; candidate work emerges;
 the existing workflow investigates and lands or rejects it.
 
@@ -395,7 +397,7 @@ immutable observation IDs; lookalikes never merge on similarity.
 
 ## Evaluation
 
-All final evidence Local model (local) + BGE-M3 on the local machine,
+All final evidence local model + BGE-M3 on the Mac mini,
 2026-12-29, unless labeled stub. Full Ceres numbers are the prior
 reference implementation on identical scenarios.
 
@@ -415,10 +417,10 @@ reference implementation on identical scenarios.
 
 - Full Ceres: 33/33, 82 calls (judge 60, splitter 13, triage 1,
   miner 8).
-- Lite v1 Local model: 30/33, 134 calls — judge 112 (uncached work-
+- Lite v1 local model: 30/33, 134 calls — judge 112 (uncached work-
   fuzzy lane re-judging every sweep), day-75 migration blocked by
   judge-called contradiction.
-- Lite v2 Local model: 29/33, 89 calls (judge 52, splitter 17,
+- Lite v2 local model: 29/33, 89 calls (judge 52, splitter 17,
   proposal 20) — temporal guard + verdict cache fixed economics;
   mined-precondition justification bug blocked day-16/75 unblocking;
   ungated proposal calls cost 20 vs full miner 8.
@@ -426,7 +428,7 @@ reference implementation on identical scenarios.
   removal justification and satisfies preconditions even if
   attached; proposal threshold is dirty + no open candidate (new
   traces reinforce the existing cluster).
-- Lite v3 Local model: **33/33, 70 calls** (judge 48, splitter
+- Lite v3 local model: **33/33, 70 calls** (judge 48, splitter
   17, proposal 5) vs full Ceres 33/33, 82 — same checkpoints,
   fewer calls, one consolidator instead of four roles.
 - Lite stub/hash: 33/33, 37 calls (plumbing only).
@@ -435,7 +437,7 @@ reference implementation on identical scenarios.
 
 - Full Ceres V4: clean; sweep-1 34 judge calls; triage 6/7;
   miner 6 proposals → 3 created; JK-2005 completed, tests 4/4.
-- Lite Local model: 49 total model calls (consolidate-1 judge 26,
+- Lite local model: 49 total model calls (consolidate-1 judge 26,
   splitter 12, proposal 7; consolidate-2 zero calls — idempotent;
   working agent completed JK-2005, tests 4/4; consolidate-3
   1 splitter call). 8 work items, 41 observations, 10 entities.
@@ -475,7 +477,7 @@ consolidation, dispatch judgment with rationale, dummy workflow
 system (`poc/lite/dummy_workflow.py`: client_id = cluster GUID +
 epoch, states open/completed[done|no_action]/not_yet, idempotent
 creation), query API. Stub run: 2 candidates dispatched and
-completed/done, idempotent retries verified. Local model/BGE-M3 run:
+completed/done, idempotent retries verified. local-model/BGE-M3 run:
 paraphrase traces merged (reinforcement 2, 2 authors), 5 clusters,
 2 dispatched/completed, idempotent retries verified; note
 `search_clusters('legacy_status_code unused')` ranked keep-claim
@@ -499,7 +501,7 @@ Stub longitudinal started at 29/33; each failure became a fix:
    zero-call no-change sweeps.
 8. Material blockers were not auditable in work preconditions.
 9. "Must be kept" keep claims missed by the keep regex (recall path).
-10. the maintainer's realistic absence phrasing derived no candidate work.
+10. realistic absence phrasing derived no candidate work.
 
 ## Remaining gaps
 
@@ -509,16 +511,15 @@ calibration at scale, contradiction recall (docs-vs-code,
 same-name/different-semantics), identity through long refactor
 chains, observation trust/poisoning, distributed consistency beyond
 single-node SQLite, GC/roll-ups, safe-execution policy (now partly
-externalized to the maintainer's workflow by design), `justifies`-vs-prose
+externalized to the external workflow by design), `justifies`-vs-prose
 (evidence favors claim-level justification records — edge or array).
 
 ## Consolidator strength recommendation
 
-Use a **strong consolidator agent**, not a cheap judge (the maintainer,
-2026-12-29). Consolidation runs infrequently and work is bounded to
+Use a **strong consolidator agent**, not a cheap judge (2026-12-29). Consolidation runs infrequently and work is bounded to
 unclustered/new observations plus dirty clusters, so inference cost
 is amortized over the whole observation stream while clustering and
-dispatch quality determine everything downstream. Local model (local,
+dispatch quality determine everything downstream. local model (local,
 low effort) is fine for this POC and already reaches 29/30 pair
 accuracy and 33/33 longitudinal; medium/high effort and stronger
 hosted agents are drop-in replacements behind the same judge/
@@ -527,7 +528,7 @@ low|medium|high` (results in evaluation notes); quality/cost/
 latency tradeoff favors strength because the pass is rare and
 bounded, and false merges are the expensive error.
 
-## Realistic-codebase trial (Local model explorers, real code)
+## Realistic-codebase trial (local-model explorers, real code)
 
 Four explorer agents got random task framings and random file subsets of a
 real ~59MB JavaScript bridge codebase on the local machine (excluded:
@@ -721,7 +722,7 @@ disposition (bounded batches of 8 with repeated passes fixed it);
 full-transcript prompts grew quadratically (compact action log + recent
 results only).
 
-## Batch action and recovery (2026-12-29, Astra P0 round)
+## Batch action and recovery (2026-12-29, external review round)
 
 The agentic consolidator remains primary. One model turn may request
 information, apply one operation, or submit `apply_consolidation([...])`
@@ -826,4 +827,68 @@ singleton dispatched, weak signal deferred); longitudinal 33/33
 checkpoints, 75 model calls (Lite pipeline runner); planted-codebase
 full simulation completed with 45 model calls, working-agent removal
 tests passing (Lite pipeline runner). Local model server was verified
+stopped afterward.
+
+### Reference-implementation cleanup and truncation correction (2026-12-30)
+
+The word "truncated" above is corrected on the record. Retained
+per-arm completion-token totals make client `max_tokens` cap hits
+arithmetically impossible in four failing batch arms and allow at
+most one cap-hit call in the others, while each arm had many
+unparseable replies averaging roughly 200-500 completion tokens
+against 5,000/8,000 caps. The old client discarded `finish_reason`,
+reasoning tokens, and raw text, and computed a parse-retry notice
+without inserting it into the retry prompt; at temperature 0 the
+retry was therefore near-identical. Likely mechanism: early stop or
+special-token/recipient cut with incomplete/malformed
+prompt-embedded JSON at low reasoning strength. Exact mechanism is
+unknown because original responses were not preserved. Raising caps
+was not the fix. (The raw arm did use 1,992/2,000 tokens and parsed;
+that cap was genuinely at its boundary.)
+
+The cleanup separates durable core, canonical agent contract
+(`poc/lite/contract.py`), and removable runtime adapter
+(`poc/lite/runtime_adapter.py`). Removed from shared behavior:
+batches of at most 3 operations, 8-word summaries/titles, 6-word
+reasons, canonical line protocol, 6,000-character history slicing,
+summary formatting that exposed 10 items while claiming
+completeness, and a duplicate-read guard that never recovered after
+context eviction. The legacy line decoder remains adapter-only.
+Structured decisions carry observation IDs, summary/target,
+disposition, and rationale, including competing and unresolved
+evidence; whole envelopes validate before mutation.
+
+Clean-contract frozen-31 repeats (same input hash, 23 frozen
+model-generated reference labels, model agreement):
+
+| Arm | Recognized /23 | Duplicates | False merges | Decisions | Calls | Tokens | Elapsed |
+|---|---:|---:|---:|---|---:|---:|---:|
+| Clean31 | 23 | 0 | 0 | 10 dispatched, 13 deferred | 2 | 15,917 | 152.7s |
+| Clean31 repeat 2 | 23 | 0 | 0 | 10 dispatched, 13 deferred | 2 | 15,407 | 127.2s |
+| Clean31 repeat 3 | 23 | 0 | 0 | 10 dispatched, 13 deferred | 2 | 15,415 | 128.1s |
+
+Versus batch-all-31 (83 calls, 296,277 tokens, 21 dispatched), the
+clean path preserves recognition at about 5% of the tokens, but
+dispatch prioritization is more conservative (10 vs 21). That is a
+judgment difference, not a usefulness score. Raw one-prompt review
+(1 call, 7,082 tokens, no durable state or dispatch policy) remains
+cheaper at context-fitting scale.
+
+Diagnosis experiments and per-turn diagnostics are sanitized in
+`poc/lite/results-reference-implementation.json`: historical JSON
+reconstruction parsed at cap 5,000 (2,540 completion tokens, finish
+`stop`); 8k/16k/32k produced identical parsed output (2,618
+completion); structured decisions parsed 23 decisions; legacy line
+parsed 44 operations; native tool schema initially exposed an
+adapter bug (accompanying prose hid the tool call), fixed and
+rerun parsed 23 decisions with finish `tool_calls`; clean-contract
+prompt repeats parsed 3/3. Scripted small-workload results are
+executor evidence only; local-model acceptance fixtures all checks
+pass (small 3 calls, large 5 calls). See
+`docs/LITE-REFERENCE-IMPLEMENTATION.md` for the porting walkthrough.
+
+Standing simulations after the cleanup: longitudinal 33/33
+checkpoints, 75 model calls (Lite pipeline runner); planted-codebase
+full simulation 45 model calls, 9 work items, working-agent removal
+tests passing (Lite pipeline runner). Local model server verified
 stopped afterward.

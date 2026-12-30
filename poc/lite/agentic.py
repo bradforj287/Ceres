@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
 """Fully agentic consolidator: primary Ceres Lite POC path.
 
-The model is given a persistent playbook, a bounded batch of
-unclustered observations, and comprehensive tools.  It chooses the
-next tool, inspects the result, and revises its approach until the
-batch is complete or a bound pauses it.  Tool sequence is under
-agent control; Python enforces atomic writes, eligibility,
+Boundaries: contract.py is the runtime-neutral agent contract;
+this module is the durable core/tool executor; runtime_adapter.py
+is the removable model-runtime accommodation.  The model chooses
+retrieval and decisions; Python enforces atomic writes, eligibility,
 cooldowns, one-open-workflow-per-cluster, and workflow identity.
 
 The older fixed-sequence Consolidator in core.py remains only as a
@@ -26,143 +25,32 @@ try:
 except ImportError:  # pragma: no cover
     from . import kg as kgmod
 
-PLAYBOOK = """\
-You are the Ceres Lite consolidator agent. Your two jobs:
-1. Cluster the bounded batch of unclustered observations given to you.
-2. Decide, per affected cluster, whether to dispatch a workflow item
-   now or defer, with a specific evidence-based reason.
+try:
+    from .contract import (DECISION_SCHEMA, PLAYBOOK,
+                           SINGLE_ACTION_PLAYBOOK, TOOL_SPECS,
+                           EnvelopeError, compact_history,
+                           decisions_to_operations, summarize_result,
+                           validate_operation_envelope)
+    from .runtime_adapter import ModelOutputError, ModelResponse
+    from .runtime_adapter import parse_model_action
 
-Persistent playbook:
-- Be economical: one retrieval pass, then act. If complete summaries
-  are in context, do not search per observation. Do not re-list or
-  re-search what you already saw this pass. At most one search per
-  distinct issue before acting on clear results.
-- Check counts first. If active cluster summaries fit comfortably
-  (roughly <=30), read them together before searching. If many,
-  search by meaning/keyword instead of listing everything.
-- If a match is unclear, try another search (meaning, then keyword,
-  or vice versa) and inspect original traces before deciding.
-- Ask separately: same maintenance issue? Do the claims agree, or
-  are they competing/opposing? Preserve competing claims in separate
-  clusters; never merge opposing claims into one signal.
-- Count independent support separately from repeated reports by the
-  same author. Reinforcement is evidence, not a dispatch threshold.
-- A high-impact singleton in a quiet area may merit dispatch. A
-  heavily repeated weak/cosmetic signal may merit deferral.
-- Corroborated concrete cleanup with no prior workflow normally
-  merits dispatch; deferral needs a specific blocker, not caution.
-- Also disposition affected high-reinforcement undispatched
-  clusters you encounter: repeated weak/cosmetic signals should be
-  explicitly deferred with reason, not silently ignored.
-- Before dispatching a pre-existing cluster, check prior workflow
-  outcomes including expired/suppressed/completed/no_action; a
-  cluster you just created has none. Explain why it merits a slot.
-- Embeddings are first-class retrieval tools, not decisions. You may
-  cluster without semantic search when summaries suffice.
-- Bias false splits over false merges.
-- Before finish, dispatch or defer every cluster you created or
-  joined in this pass, with a specific reason.
-- Finish only when every batch observation is clustered, or pause
-  explicitly when a bound is reached. Unfinished observations stay
-  unclustered for the next pass.
-
-Batching (primary path): include dispatch/defer for affected
-clusters in the same batch whenever judgment is clear. Submit
-straightforward cases in ONE apply_consolidation turn using ONLY
-this line protocol (no JSON, no prose):
-apply_consolidation <batch-id>
-create|new1|O1,O2|summary|reason
-join|O3|C42|reason
-preserve_competing|O4|C42|summary|reason
-dispatch|new1|title|reason
-defer|C42|reason
-update_summary|C42|summary|reason
-Local refs resolve to durable cluster IDs in code. Cluster targets
-may use the short alias from summaries. Leave ambiguous observations
-pending and request more evidence with read tools. Batches <=3
-operations, summaries/titles <=8 words, reasons <=6 words. Receipts
-report applied / already_applied / rejected / pending per operation.
-
-For non-batch tools reply with exactly one JSON object:
-{"tool": "<tool name>", "args": {...}, "reason": "<why this tool now>"}
-Use {"tool": "finish", "args": {"summary": "..."}, "reason": "..."}
-only when scoped outstanding work is decided. No prose outside the
-JSON object or batch lines.
-"""
-
-SINGLE_ACTION_PLAYBOOK = PLAYBOOK.split("Batching (primary path):")[0] + """Reply with exactly one JSON object per turn:
-{"tool": "<tool name>", "args": {...}, "reason": "<why this tool now>"}
-Use {"tool": "finish", "args": {"summary": "..."}, "reason": "..."}
-only when scoped outstanding work is decided. No prose outside JSON.
-"""
-
-TOOL_SPECS = {
-    "counts": "counts() -> observation/cluster/workflow counts by state",
-    "list_cluster_summaries": (
-        "list_cluster_summaries(status?, limit?, cursor?) -> "
-        "{total,returned,next_cursor,complete,items[compact]}"),
-    "search_meaning": "search_meaning(query, k?) -> {total,returned,complete,items[compact]}",
-    "search_keyword": "search_keyword(query, k?) -> {total,returned,complete,items[compact]}",
-    "inspect_cluster": "inspect_cluster(cluster_id) -> summary + traces",
-    "inspect_observation": "inspect_observation(observation_id)",
-    "prior_workflow_outcomes": (
-        "prior_workflow_outcomes(cluster_id) -> epochs/outcomes incl. "
-        "expired/suppressed"),
-    "join_cluster": (
-        "join_cluster(observation_id, cluster_id, reason)"),
-    "create_cluster": (
-        "create_cluster(observation_id, summary, reason)"),
-    "preserve_competing": (
-        "preserve_competing(observation_id, competing_cluster_id, "
-        "summary, reason) -> new separate cluster linked as competing"),
-    "update_summary": "update_summary(cluster_id, summary, reason)",
-    "dispatch": (
-        "dispatch(cluster_id, title, rationale) -> reserve epoch/key, "
-        "create workflow item if workflow system attached"),
-    "defer": "defer(cluster_id, reason) -> record deferral decision",
-    "outstanding_work": (
-        "outstanding_work(limit?) -> unclustered / awaiting-judgment / "
-        "reserved-dispatch counts and compact items"),
-    "apply_consolidation": (
-        "apply_consolidation(operations, batch_id?) -> receipts; "
-        "operations kinds create/join/preserve_competing/"
-        "update_summary/dispatch/defer with local refs"),
-    "finish": "finish(summary)",
-}
+except ImportError:  # pragma: no cover - direct script imports
+    from contract import (DECISION_SCHEMA, PLAYBOOK,
+                          SINGLE_ACTION_PLAYBOOK, TOOL_SPECS,
+                          EnvelopeError, compact_history,
+                          decisions_to_operations, summarize_result,
+                          validate_operation_envelope)
+    from runtime_adapter import ModelOutputError, ModelResponse
+    from runtime_adapter import parse_model_action
 
 
 def _loads(raw, default):
     try:
-        v = json.loads(raw or "")
-        return v if isinstance(v, type(default)) else default
+        value = json.loads(raw or "")
+        return value if isinstance(value, type(default)) else default
     except Exception:
         return default
 
-
-
-def parse_model_action(raw):
-    text = str(raw).strip()
-    lines = [line.strip() for line in text.splitlines() if line.strip()]
-    if lines and lines[0].startswith("apply_consolidation"):
-        batch_id = lines[0].split(maxsplit=1)[1] if len(
-            lines[0].split(maxsplit=1)) > 1 else "batch"
-        operations = []
-        for line in lines[1:]:
-            parts = [part.strip() for part in line.split("|")]
-            if parts and parts[0] == "create" and len(parts) >= 3:
-                parts[2] = [x.strip() for x in parts[2].split(",")
-                            if x.strip()]
-            operations.append(parts)
-        if not operations:
-            raise ValueError("empty batch")
-        return {"tool": "apply_consolidation",
-                "args": {"batch_id": batch_id,
-                         "operations": operations},
-                "reason": "batch"}
-    action = json.loads(text[text.index("{"):text.rindex("}") + 1])
-    if not isinstance(action, dict) or not action.get("tool"):
-        raise ValueError("missing tool")
-    return action
 
 class ConsolidatorTools:
     """Comprehensive tools; code enforces invariants atomically."""
@@ -361,8 +249,8 @@ class ConsolidatorTools:
                 "next_cursor": next_cursor if next_cursor < total else None,
                 "complete": next_cursor >= total, "items": items}
 
-    def search_meaning(self, query, k=10):
-        k = max(1, int(k))
+    def search_meaning(self, query, k=10, cursor=None):
+        k = max(1, int(k)); offset = int(cursor or 0)
         qvec = self.kg.embedder.encode([query])[0]
         hits = []
         for r in self.kg.db.execute(
@@ -370,14 +258,17 @@ class ConsolidatorTools:
             sim = float(kgmod.blob_to_vec(r["embedding"]) @ qvec)
             hits.append((sim, r))
         hits.sort(key=lambda x: -x[0])
+        page = hits[offset:offset + k]
         items = [self._compact_summary(r, similarity=sim)
-                 for sim, r in hits[:k]]
+                 for sim, r in page]
+        next_cursor = offset + len(page)
         return {"total": len(hits), "returned": len(items),
-                "next_cursor": None, "complete": len(items) >= len(hits),
-                "items": items}
+                "cursor": offset,
+                "next_cursor": next_cursor if next_cursor < len(hits) else None,
+                "complete": next_cursor >= len(hits), "items": items}
 
-    def search_keyword(self, query, k=10):
-        k = max(1, int(k))
+    def search_keyword(self, query, k=10, cursor=None):
+        k = max(1, int(k)); offset = int(cursor or 0)
         tokens = set(re.findall(r"[a-z0-9_]+", query.lower()))
         hits = []
         for r in self.kg.db.execute("SELECT * FROM clusters"):
@@ -391,11 +282,14 @@ class ConsolidatorTools:
             if overlap:
                 hits.append((overlap, r))
         hits.sort(key=lambda x: -x[0])
+        page = hits[offset:offset + k]
         items = [self._compact_summary(r, overlap=overlap)
-                 for overlap, r in hits[:k]]
+                 for overlap, r in page]
+        next_cursor = offset + len(page)
         return {"total": len(hits), "returned": len(items),
-                "next_cursor": None, "complete": len(items) >= len(hits),
-                "items": items}
+                "cursor": offset,
+                "next_cursor": next_cursor if next_cursor < len(hits) else None,
+                "complete": next_cursor >= len(hits), "items": items}
 
     def inspect_cluster(self, cluster_id):
         c = self.kg.get_cluster(self._resolve_cluster_id(cluster_id))
@@ -769,9 +663,12 @@ class ConsolidatorTools:
         rejected, independent accepted operations persist.  Dispatch
         reservations commit locally before any external workflow call.
         """
-        if not isinstance(operations, list) or not operations:
-            return {"error": "operations must be a non-empty list",
-                    "receipts": []}
+        try:
+            operations = validate_operation_envelope(operations)
+        except EnvelopeError as exc:
+            # Whole-envelope structural validation happens before any
+            # mutation or receipt persistence.
+            return exc.as_dict()
         canonical = json.dumps(operations, sort_keys=True, default=str)
         batch_id = batch_id or "batch:" + hashlib.sha256(
             canonical.encode()).hexdigest()[:24]
@@ -836,33 +733,7 @@ class ConsolidatorTools:
                     raise ValueError(
                         f"observation {oid} already clustered in {row[1]}")
 
-        for index, raw_op in enumerate(operations):
-            if isinstance(raw_op, (list, tuple)):
-                kind0 = raw_op[0] if raw_op else None
-                if kind0 == "create":
-                    op = {"kind": "create", "ref": raw_op[1],
-                          "observations": raw_op[2],
-                          "summary": raw_op[3], "reason": raw_op[4]}
-                elif kind0 == "join":
-                    op = {"kind": "join", "observation": raw_op[1],
-                          "target": raw_op[2], "reason": raw_op[3]}
-                elif kind0 == "preserve_competing":
-                    op = {"kind": "preserve_competing",
-                          "observation": raw_op[1], "target": raw_op[2],
-                          "summary": raw_op[3], "reason": raw_op[4]}
-                elif kind0 == "dispatch":
-                    op = {"kind": "dispatch", "target": raw_op[1],
-                          "title": raw_op[2], "reason": raw_op[3]}
-                elif kind0 == "defer":
-                    op = {"kind": "defer", "target": raw_op[1],
-                          "reason": raw_op[2]}
-                elif kind0 == "update_summary":
-                    op = {"kind": "update_summary", "target": raw_op[1],
-                          "summary": raw_op[2], "reason": raw_op[3]}
-                else:
-                    op = {"kind": kind0}
-            else:
-                op = dict(raw_op or {})
+        for index, op in enumerate(operations):
             kind = op.get("kind") or op.get("type") or op.get("op")
             kind = {"join_cluster": "join", "create_cluster": "create"}.get(
                 kind, kind)
@@ -1032,11 +903,42 @@ class ConsolidatorTools:
                 "outstanding": self.outstanding_counts()}
 
 
+    def submit_decisions(self, decisions, batch_id=None,
+                         after_remote_create=None):
+        """Canonical structured-decision entry point.
+
+        Translates one decision per issue to validated core
+        operations.  Structural errors reject the whole envelope
+        before mutation; semantic failures retain per-operation
+        receipts and dependency handling in apply_consolidation.
+        """
+        try:
+            operations, unresolved = decisions_to_operations(decisions)
+        except EnvelopeError as exc:
+            return {**exc.as_dict(), "unresolved": []}
+        if not operations:
+            return {"batch_id": batch_id, "receipts": [],
+                    "unresolved": unresolved, "applied": 0,
+                    "already_applied": 0, "rejected": 0, "pending": 0,
+                    "outstanding": self.outstanding_counts()}
+        result = self.apply_consolidation(
+            operations, batch_id=batch_id,
+            after_remote_create=after_remote_create)
+        result["unresolved"] = unresolved
+        result["decisions"] = len(decisions)
+        return result
+
     def call(self, name, args):
         args = dict(args or {})
         fn = getattr(self, name, None)
         if name == "apply_consolidation" and not self.batching:
             result = {"error": "batching disabled in single-action mode"}
+        elif name == "submit_decisions" and not self.batching and \
+                len(args.get("decisions") or []) != 1:
+            result = {"error": "single-action mode requires exactly "
+                      "one decision",
+                      "error_category": "invalid_envelope",
+                      "receipts": []}
         elif name not in TOOL_SPECS or fn is None or name == "finish":
             result = {"error": f"unknown tool {name}"}
         else:
@@ -1074,18 +976,22 @@ class ScriptedModel:
 
 
 class AgenticConsolidator:
-    """Agent-controlled tool loop over bounded outstanding work.
+    """Agent-controlled loop over bounded outstanding work.
 
-    Primary mode is batch-capable: one model turn may request
-    information, apply one operation, or submit apply_consolidation
-    with several independent decisions.  batching=False keeps the
-    single-action loop as comparison mode with identical recovery.
+    The runner prepares context once, then lets the agent choose
+    retrieval or structured decisions.  Resource ceilings are runner
+    configuration, stated to the agent outside the canonical playbook.
+    batching=False is the single-decision comparison mode with the
+    same recovery semantics.
     """
 
     def __init__(self, kg, model, workflow_system=None,
                  max_unclustered=20, max_tool_calls=60,
                  max_model_calls=60, token_budget=120000,
-                 playbook=None, batching=True, max_pending=None):
+                 playbook=None, batching=True, max_pending=None,
+                 summary_context_limit=32, history_max_chars=20000,
+                 max_parse_retries=2, pass_index=0, run_id=None,
+                 output_token_limit=None):
         self.kg = kg
         self.model = model
         self.tools = ConsolidatorTools(kg, workflow_system)
@@ -1096,6 +1002,13 @@ class AgenticConsolidator:
         self.max_tool_calls = max_tool_calls
         self.max_model_calls = max_model_calls
         self.token_budget = token_budget
+        self.summary_context_limit = summary_context_limit
+        self.history_max_chars = history_max_chars
+        self.max_parse_retries = max_parse_retries
+        self.pass_index = pass_index
+        self.run_id = run_id or f"run:{uuid.uuid4()}"
+        self.output_token_limit = output_token_limit or getattr(
+            model, "max_tokens", None)
         self.playbook = playbook or (
             PLAYBOOK if batching else SINGLE_ACTION_PLAYBOOK)
 
@@ -1138,8 +1051,6 @@ class AgenticConsolidator:
                 row["representative_text"]
             rationale = row["dispatch_decision_reason"] or \
                 "reserved dispatch reconciliation"
-            # Reconciliation is system recovery, not a new decision:
-            # bypass decision scope for this cluster only.
             saved = self.tools.allowed_decision_cluster_ids
             self.tools.allowed_decision_cluster_ids = None
             try:
@@ -1156,15 +1067,16 @@ class AgenticConsolidator:
                 "error": out.get("error")})
         return recovered
 
-    def _scoped_outstanding(self, batch_ids, selected_awaiting):
+    def _scoped_outstanding(self, batch_ids, selected_awaiting,
+                            unresolved_ids=()):
         remaining_obs = [oid for oid in batch_ids
-                         if not self.kg.db.execute(
+                         if oid not in unresolved_ids and
+                         not self.kg.db.execute(
                              "SELECT cluster_id FROM observations "
                              "WHERE id=?", (oid,)).fetchone()[0]]
         scope_clusters = set(selected_awaiting) | \
             self.tools.affected_cluster_ids
-        awaiting = []
-        reserved = []
+        awaiting, reserved = [], []
         for cid in sorted(scope_clusters):
             row = self.kg.db.execute(
                 "SELECT decision_state,dispatch_reserved_key,status,"
@@ -1181,12 +1093,67 @@ class AgenticConsolidator:
                 "awaiting_cluster_ids": awaiting,
                 "reserved_cluster_ids": reserved}
 
+    def _prepared_context(self, batch, total_unclustered,
+                          selected_awaiting, reserved_ids):
+        """Prepare evidence once with explicit completeness.
+
+        Empty history, complete history, and a partial page are three
+        different states and are labelled as such.  When summaries fit
+        the configured context limit, all of them (and outcome state
+        needed for safe dispatch) are supplied up front so the agent
+        can act without a retrieval turn.
+        """
+        summaries = self.tools.list_cluster_summaries(
+            limit=max(1, self.summary_context_limit))
+        complete = summaries["complete"]
+        outcomes = {}
+        if complete:
+            for item in summaries["items"]:
+                if item.get("workflow_state") or \
+                        item.get("cooldown_until") or \
+                        item.get("status") in (
+                            "dropped", "completed", "expired"):
+                    outcomes[item["id"]] = \
+                        self.tools.prior_workflow_outcomes(item["id"])
+        awaiting_items = []
+        for cid in selected_awaiting:
+            row = self.kg.db.execute(
+                "SELECT * FROM clusters WHERE id=?", (cid,)).fetchone()
+            if row:
+                awaiting_items.append(self.tools._compact_summary(row))
+        return {
+            "counts": self.tools.counts(),
+            "selected_observations": batch,
+            "selected_observation_count": len(batch),
+            "total_unclustered": total_unclustered,
+            "observations_complete": len(batch) >= total_unclustered,
+            "awaiting_judgment": awaiting_items,
+            "reserved_dispatch_cluster_ids": reserved_ids,
+            "cluster_history": {
+                "state": ("empty" if summaries["total"] == 0 else
+                          "complete" if complete else "partial"),
+                "total": summaries["total"],
+                "returned": summaries["returned"],
+                "next_cursor": summaries["next_cursor"],
+                "complete": complete,
+                "summaries": summaries["items"],
+                "prior_outcomes": outcomes,
+                "prior_outcomes_complete": complete,
+            },
+            "budgets": {
+                "max_model_calls": self.max_model_calls,
+                "max_tool_calls": self.max_tool_calls,
+                "approx_token_budget": self.token_budget,
+                "output_token_limit_per_response":
+                    self.output_token_limit,
+                "summary_context_limit": self.summary_context_limit,
+            },
+        }
+
     def run(self):
         recovered = self._reconcile_reserved()
         selected_awaiting = self._awaiting_ids()
         if selected_awaiting:
-            # Pending decisions first: do not admit new observations
-            # until scoped awaiting clusters are decided.
             batch = []
             total_unclustered = self.tools.outstanding_counts()[
                 "unclustered"]
@@ -1199,23 +1166,22 @@ class AgenticConsolidator:
         self.tools.allowed_observation_ids = set(batch_ids)
         self.tools.allowed_decision_cluster_ids = \
             set(selected_awaiting) | set(reserved_ids)
-        transcript = []
-        receipts = []
-        approx_tokens = 0
-        model_calls = 0
-        paused = None
-        summary = None
-        finish_rejections = 0
-        seen_reads = set()
+        context = self._prepared_context(
+            batch, total_unclustered, selected_awaiting, reserved_ids)
+        transcript, receipts, diagnostics = [], [], []
+        unresolved = []
+        unresolved_ids = set()
+        approx_tokens = model_calls = finish_rejections = 0
         parse_retries = 0
         parse_notice = ""
+        paused = summary = None
 
         def result(paused_value, summary_value):
             scoped = self._scoped_outstanding(
-                batch_ids, selected_awaiting)
+                batch_ids, selected_awaiting, unresolved_ids)
             return {
-                "batch": batch_ids,
-                "batching": self.batching,
+                "run_id": self.run_id, "pass_index": self.pass_index,
+                "batch": batch_ids, "batching": self.batching,
                 "deferred_unclustered": max(
                     0, total_unclustered - len(batch)),
                 "remaining_unclustered_in_batch":
@@ -1225,15 +1191,20 @@ class AgenticConsolidator:
                 "outstanding": self.tools.outstanding_counts(),
                 "pending_counts": self.tools.outstanding_counts(),
                 "recovered_reserved": recovered,
-                "receipts": receipts,
+                "receipts": receipts, "unresolved": unresolved,
                 "finish_rejections": finish_rejections,
                 "model_calls": model_calls,
                 "tool_calls": [{"tool": c["tool"], "args": c["args"]}
                                for c in self.tools.calls],
                 "transcript": transcript,
+                "diagnostics": diagnostics,
+                "prepared_context": {
+                    k: v for k, v in context.items()
+                    if k != "selected_observations"},
                 "approx_tokens": approx_tokens,
                 "paused": paused_value, "summary": summary_value,
-                "playbook": self.playbook}
+                "playbook": self.playbook,
+                "decision_schema": DECISION_SCHEMA}
 
         if not batch and not selected_awaiting and not reserved_ids:
             return result(None, "idle: no outstanding work")
@@ -1241,21 +1212,22 @@ class AgenticConsolidator:
         tool_specs = dict(TOOL_SPECS)
         if not self.batching:
             tool_specs.pop("apply_consolidation", None)
+        read_tools = {"counts", "list_cluster_summaries",
+                      "search_meaning", "search_keyword",
+                      "inspect_cluster", "inspect_observation",
+                      "prior_workflow_outcomes", "outstanding_work"}
+
         while True:
             scoped = self._scoped_outstanding(
-                batch_ids, selected_awaiting)
+                batch_ids, selected_awaiting, unresolved_ids)
             if model_calls >= self.max_model_calls:
-                paused = "model_call_budget"
-                break
+                paused = "model_call_budget"; break
             if len(self.tools.calls) >= self.max_tool_calls:
-                paused = "tool_call_budget"
-                break
+                paused = "tool_call_budget"; break
             if approx_tokens >= self.token_budget:
-                paused = "token_budget"
-                break
-            remaining_batch = [o for o in batch
-                               if o["id"] in scoped[
-                                   "remaining_observation_ids"]]
+                paused = "token_budget"; break
+            remaining_batch = [o for o in batch if o["id"] in scoped[
+                "remaining_observation_ids"]]
             awaiting_items = []
             for cid in scoped["awaiting_cluster_ids"]:
                 row = self.kg.db.execute(
@@ -1264,48 +1236,113 @@ class AgenticConsolidator:
                 if row:
                     awaiting_items.append(
                         self.tools._compact_summary(row))
+            history, omitted = compact_history(
+                transcript, self.history_max_chars)
+            visible_reads = {
+                (record.get("tool"), json.dumps(
+                    record.get("args") or {}, sort_keys=True,
+                    default=str))
+                for record in history if record.get("tool") in read_tools
+                and not (record.get("result") or {}).get("error")}
+            turn_context = {
+                **context,
+                "selected_observations": remaining_batch,
+                "awaiting_judgment": awaiting_items,
+                "reserved_dispatch_cluster_ids":
+                    scoped["reserved_cluster_ids"],
+                "outstanding_counts": self.tools.outstanding_counts(),
+                "budgets_remaining": {
+                    "model_calls": self.max_model_calls - model_calls,
+                    "tool_calls":
+                        self.max_tool_calls - len(self.tools.calls),
+                    "approx_tokens":
+                        max(0, self.token_budget - approx_tokens),
+                    "output_token_limit_per_response":
+                        self.output_token_limit},
+            }
             prompt = (
                 self.playbook + "\n\nTools:\n" +
                 "\n".join(f"- {v}" for v in tool_specs.values()) +
-                f"\n\nRemaining bounded observations "
-                f"({len(remaining_batch)} selected of "
-                f"{total_unclustered} unclustered):\n" +
-                json.dumps(remaining_batch, separators=(",", ":")) +
-                "\nClusters awaiting judgment in scope:\n" +
-                json.dumps(awaiting_items, separators=(",", ":")) +
-                f"\nReserved dispatch cluster IDs: "
-                f"{scoped['reserved_cluster_ids']}\n"
-                f"Outstanding counts: "
-                f"{json.dumps(self.tools.outstanding_counts())}\n"
-                "Compact action log:\n" +
-                json.dumps([{
-                    "tool": t.get("tool"),
-                    "result": _summarize_result(t.get("result"))}
-                    for t in transcript[-8:]], default=str,
-                    separators=(",", ":"))[:6000] +
-                "\nChoose next action. Batch lines or one JSON "
-                "object only; reserve output space.")
+                "\n\nPrepared context (completeness is explicit):\n" +
+                json.dumps(turn_context, default=str,
+                           separators=(",", ":")) +
+                "\nAction history (complete records only):\n" +
+                json.dumps(history, default=str,
+                           separators=(",", ":")) +
+                (parse_notice or "") +
+                "\nChoose next action: retrieve selectively for "
+                "missing evidence, or submit structured decisions "
+                "together when evidence is sufficient. Exactly one "
+                "JSON object only.")
             if approx_tokens + max(1, len(prompt) // 4) > \
                     self.token_budget and model_calls:
-                paused = "token_budget"
-                break
+                paused = "token_budget"; break
             approx_tokens += max(1, len(prompt) // 4)
-            raw = self.model(prompt)
-            model_calls += 1
-            approx_tokens += max(1, len(str(raw)) // 4)
+            outstanding_before = self.tools.outstanding_counts()
+            diagnostic = {
+                "run_id": self.run_id, "pass": self.pass_index,
+                "turn": model_calls + 1,
+                "prompt_sha256": hashlib.sha256(
+                    prompt.encode()).hexdigest(),
+                "prompt_chars": len(prompt),
+                "requested_max_tokens": self.output_token_limit,
+                "effective_max_tokens": "unknown",
+                "outstanding_before": outstanding_before,
+                "history_omitted_records": omitted,
+                "retry": bool(parse_notice)}
             try:
-                action = parse_model_action(raw)
-            except Exception:
-                transcript.append({"error": "unparseable model output",
-                                   "raw": str(raw)[:500]})
-                if parse_retries < 1:
+                raw = self.model(prompt)
+            except Exception as exc:
+                diagnostic.update(
+                    error=f"{type(exc).__name__}: {exc}",
+                    finish_reason=None,
+                    outstanding_after=self.tools.outstanding_counts())
+                diagnostics.append(diagnostic)
+                paused = "model_unavailable"
+                break
+            model_calls += 1
+            if isinstance(raw, ModelResponse):
+                diagnostic.update(raw.diagnostics)
+                raw_text = raw.text
+            elif isinstance(raw, dict) and "text" in raw:
+                diagnostic.update(raw.get("diagnostics") or {})
+                raw_text = raw["text"]
+            else:
+                raw_text = str(raw)
+                diagnostic.setdefault("finish_reason", None)
+                diagnostic.setdefault("http_status", None)
+            approx_tokens += max(1, len(raw_text) // 4)
+            diagnostic["response_chars"] = len(raw_text)
+            try:
+                action = parse_model_action(raw_text)
+            except ModelOutputError as exc:
+                category = exc.category
+                if diagnostic.get("finish_reason") == "length":
+                    category = "length"
+                diagnostic.update(
+                    parse_outcome="rejected", parse_category=category,
+                    parse_error=str(exc), parse_offset=exc.offset,
+                    operation_count=0,
+                    outstanding_after=self.tools.outstanding_counts())
+                transcript.append({
+                    "error": "unparseable_model_output",
+                    "category": category, "offset": exc.offset,
+                    "raw_excerpt": raw_text[:500]})
+                if parse_retries < self.max_parse_retries:
                     parse_retries += 1
+                    diagnostic["retry_decision"] = "retry_with_notice"
                     parse_notice = (
-                        "\nPrevious output was truncated/unparseable; "
-                        "no operations were applied. Retry with a "
-                        "smaller batch (<=2 operations), concise "
-                        "reasons, batch lines or complete JSON only.")
+                        "\n\nRetry instruction: previous response "
+                        f"failed category={category} "
+                        f"offset={exc.offset}. "
+                        + exc.correction() +
+                        " Accepted operations from earlier turns are "
+                        "durable; do not replay them. Pending work "
+                        "is preserved in the prepared context.")
+                    diagnostics.append(diagnostic)
                     continue
+                diagnostic["retry_decision"] = "pause"
+                diagnostics.append(diagnostic)
                 paused = "unparseable_model_output"
                 break
             parse_retries = 0
@@ -1313,13 +1350,20 @@ class AgenticConsolidator:
             tool = action.get("tool")
             args = action.get("args") or {}
             reason = action.get("reason", "")
+            diagnostic.update(parse_outcome="accepted", tool=tool)
+            if tool == "submit_decisions":
+                diagnostic["operation_count"] = len(
+                    args.get("decisions") or [])
+            elif tool == "apply_consolidation":
+                diagnostic["operation_count"] = len(
+                    args.get("operations") or [])
+            else:
+                diagnostic["operation_count"] = 1 if tool else 0
+
             if tool == "finish":
                 scoped = self._scoped_outstanding(
-                    batch_ids, selected_awaiting)
-                blockers = {
-                    k: v for k, v in scoped.items() if v}
-                # Reserved with no workflow system is visible
-                # resumable state, not a clean finish.
+                    batch_ids, selected_awaiting, unresolved_ids)
+                blockers = {k: v for k, v in scoped.items() if v}
                 if blockers:
                     finish_rejections += 1
                     transcript.append({
@@ -1327,6 +1371,11 @@ class AgenticConsolidator:
                         "reason": reason,
                         "result": {"error": "premature_finish",
                                    "scoped_outstanding": scoped}})
+                    diagnostic["validation_outcome"] = \
+                        "premature_finish_rejected"
+                    diagnostic["outstanding_after"] = \
+                        self.tools.outstanding_counts()
+                    diagnostics.append(diagnostic)
                     if finish_rejections >= 2:
                         paused = "premature_finish"
                         summary = args.get("summary", "")
@@ -1335,81 +1384,49 @@ class AgenticConsolidator:
                 summary = args.get("summary", "")
                 transcript.append({"tool": "finish", "args": args,
                                    "reason": reason})
+                diagnostic["validation_outcome"] = "accepted"
+                diagnostic["outstanding_after"] = \
+                    self.tools.outstanding_counts()
+                diagnostics.append(diagnostic)
                 if total_unclustered > len(batch):
                     paused = "batch_cap"
                 elif total_awaiting > len(selected_awaiting):
                     paused = "pending_cap"
                 break
-            read_tools = {"counts", "list_cluster_summaries",
-                          "search_meaning", "search_keyword",
-                          "inspect_cluster", "inspect_observation",
-                          "prior_workflow_outcomes",
-                          "outstanding_work"}
-            read_key = None
+
             if tool in read_tools:
-                read_key = (tool, json.dumps(args, sort_keys=True,
-                                             default=str))
-                if read_key in seen_reads:
+                read_key = (tool, json.dumps(
+                    args, sort_keys=True, default=str))
+                if read_key in visible_reads:
                     tool_result = {
                         "error": "duplicate_read",
-                        "hint": "prior result already in context; "
-                                "batch, request different evidence, "
-                                "or finish"}
+                        "hint": "prior complete result is still "
+                                "visible in action history; act, "
+                                "request different evidence, or finish"}
                 else:
-                    seen_reads.add(read_key)
                     tool_result = self.tools.call(tool, args)
             else:
-                seen_reads.clear()
                 tool_result = self.tools.call(tool, args)
-            if tool == "apply_consolidation" and isinstance(
-                    tool_result, dict):
+            if isinstance(tool_result, dict):
                 receipts.extend(tool_result.get("receipts") or [])
-            transcript.append({"tool": tool, "args": args,
-                               "reason": reason,
-                               "result": _summarize_result(tool_result)})
+                for item in tool_result.get("unresolved") or []:
+                    unresolved.append(item)
+                    unresolved_ids.update(
+                        item.get("observation_ids") or [])
+                diagnostic["validation_outcome"] = (
+                    tool_result.get("error_category") or
+                    ("error" if tool_result.get("error") else "accepted"))
+                if tool_result.get("offset") is not None:
+                    diagnostic["parse_offset"] = tool_result["offset"]
+            transcript.append({
+                "tool": tool, "args": args, "reason": reason,
+                "result": summarize_result(tool_result)})
+            diagnostic["outstanding_after"] = \
+                self.tools.outstanding_counts()
+            diagnostics.append(diagnostic)
         return result(paused, summary)
 
 
-def _summarize_result(result):
-    """Compact receipts/summaries; never replay verbose traces."""
-    if isinstance(result, list):
-        if all(not isinstance(x, (dict, list)) for x in result):
-            return result[:20]
-        return {"count": len(result),
-                "items": [_summarize_result(x) for x in result[:10]],
-                "complete": len(result) <= 10}
-    if isinstance(result, dict):
-        keep = {}
-        for k, v in result.items():
-            if k in ("embedding", "payload", "events",
-                     "prior_workflow_outcomes", "playbook"):
-                continue
-            if k == "observations" and isinstance(v, list):
-                keep["observation_ids"] = [
-                    o.get("id") if isinstance(o, dict) else o
-                    for o in v]
-                continue
-            if k == "items" and isinstance(v, list):
-                keep[k] = [{
-                    kk: x.get(kk) for kk in (
-                        "id", "summary", "status", "decision_state",
-                        "dispatch_decision", "workflow_state",
-                        "reinforcement", "distinct_authors",
-                        "member_observation_ids", "similarity",
-                        "keyword_overlap")
-                    if isinstance(x, dict) and x.get(kk) is not None}
-                    for x in v[:10]]
-                continue
-            if k == "receipts" and isinstance(v, list):
-                keep[k] = [{
-                    kk: r.get(kk) for kk in (
-                        "op_id", "index", "kind", "ref", "status",
-                        "cluster_id", "observation_ids", "decision",
-                        "workflow_id", "epoch", "error")
-                    if r.get(kk) is not None} for r in v]
-                continue
-            keep[k] = _summarize_result(v) if isinstance(
-                v, (dict, list)) else (
-                    v[:500] if isinstance(v, str) else v)
-        return keep
-    return result
+# Backwards-compatible private alias; canonical implementation is
+# contract.summarize_result.
+_summarize_result = summarize_result

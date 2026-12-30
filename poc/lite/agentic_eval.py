@@ -11,7 +11,7 @@ A. Agent-selected retrieval/dispatch:
    cluster IDs, dispatch/defer decisions and rationales are saved.
 
 Scripted mode: a stronger agent authors the action sequence
-(labelled honestly).  Local model mode: the local model chooses tools
+(labelled honestly).  Local-model mode: the local model chooses tools
 itself through the same loop -- that is the local-agent evidence.
 """
 from __future__ import annotations
@@ -65,9 +65,9 @@ def small_fixture(model_factory, embedder):
         "zero_semantic_searches": not any(
             c["tool"] == "search_meaning"
             for c in result["tool_calls"]),
-        "read_summaries_early": any(
-            c["tool"] == "list_cluster_summaries"
-            for c in result["tool_calls"][:2]),
+        "summaries_in_prepared_context":
+            result["prepared_context"]["cluster_history"]["complete"]
+            and result["prepared_context"]["cluster_history"]["returned"] == 1,
         "dispatched": cluster["workflow_state"] == "open",
     }
     return {"fixture": "small", "checks": checks, "result": result,
@@ -158,26 +158,15 @@ def scripted_factory(name, ids):
     if name == "small":
         cid = ids["cluster_id"]
         return ScriptedModel([
-            {"tool": "list_cluster_summaries", "args": {},
-             "reason": "summaries fit; read together before searching"},
-            {"tool": "join_cluster",
-             "args": {"observation_id": "obs:a", "cluster_id": cid,
-                      "reason": "paraphrase of unread flag"},
-             "reason": "same issue, agreeing claim"},
-            {"tool": "join_cluster",
-             "args": {"observation_id": "obs:b", "cluster_id": cid,
-                      "reason": "no consumers = unread"},
-             "reason": "same issue, independent author"},
-            {"tool": "prior_workflow_outcomes",
-             "args": {"cluster_id": cid},
-             "reason": "check existing investigation before dispatch"},
-            {"tool": "dispatch",
-             "args": {"cluster_id": cid,
-                      "title": "Investigate removing legacy_status_code",
-                      "rationale": "three independent traces agree the "
-                                   "flag is unread; concrete removal "
-                                   "candidate, no prior workflow"},
-             "reason": "merits a workflow slot now"},
+            {"tool": "submit_decisions", "args": {
+                "batch_id": "small-fixture", "decisions": [{
+                    "ref": "legacy",
+                    "observation_ids": ["obs:a", "obs:b"],
+                    "action": "join", "target": cid,
+                    "disposition": "dispatch",
+                    "title": "Investigate removing legacy_status_code",
+                    "rationale": "three independent traces agree the flag is unread; concrete removal candidate, no prior workflow"}]},
+             "reason": "complete summaries supplied; act without search"},
             {"tool": "finish", "args": {"summary": "grouped+dispatched"},
              "reason": "batch complete"},
         ])
@@ -215,14 +204,17 @@ def scripted_factory(name, ids):
                   "cluster_id": weak,
                   "reason": "another repeat of cosmetic alignment"},
          "reason": "same weak issue, agreeing"},
-        {"tool": "apply_consolidation",
-         "args": {"batch_id": "large-fixture-decisions", "operations": [
-             {"kind": "dispatch", "target": buried,
+        {"tool": "submit_decisions",
+         "args": {"batch_id": "large-fixture-decisions", "decisions": [
+             {"ref": "buried", "observation_ids": ["obs:buried"],
+              "action": "existing", "target": buried,
+              "disposition": "dispatch",
               "title": "Investigate retry queue silent drops",
-              "reason": "independent traces agree jobs vanish on disk full"},
-             {"kind": "defer", "target": weak,
-              "reason": "six reports but cosmetic one-pixel alignment; "
-                        "repeated weak signal does not merit a slot"},
+              "rationale": "independent traces agree jobs vanish on disk full"},
+             {"ref": "weak", "observation_ids": ["obs:weak-new"],
+              "action": "existing", "target": weak,
+              "disposition": "defer",
+              "rationale": "six reports but cosmetic one-pixel alignment; repeated weak signal does not merit a slot"},
          ]},
          "reason": "batch straightforward dispatch/defer decisions"},
     ]
@@ -237,7 +229,7 @@ def scripted_factory(name, ids):
             m = re.findall(r"cluster:[0-9a-f-]{36}", seg)
             cid = m[0] if m else buried
             # Opposing cluster is awaiting in prompt scope.
-            awaiting = prompt.split("Clusters awaiting judgment in scope:",1)[-1]
+            awaiting = prompt.split('"awaiting_judgment":',1)[-1]
             pairs = re.findall(
                 r'"id":"(cluster:[0-9a-f-]{36})"'
                 r'(?:,"alias":"[^"]*")?,"guid":[^,]+,'
@@ -249,19 +241,24 @@ def scripted_factory(name, ids):
                             None)
             if not getattr(self, "_dispatched", False):
                 self._dispatched = True
-                ops = [{"kind": "dispatch", "target": cid,
-                        "title": "Investigate revoked-token expiry",
-                        "reason": "single observation but security-critical: "
-                                  "revoked sessions valid indefinitely"}]
+                decisions = [{
+                    "ref": "singleton",
+                    "observation_ids": ["obs:singleton"],
+                    "action": "existing", "target": cid,
+                    "disposition": "dispatch",
+                    "title": "Investigate revoked-token expiry",
+                    "rationale": "single observation but security-critical: revoked sessions valid indefinitely"}]
                 if opposing:
-                    ops.append({"kind": "defer", "target": opposing,
-                                "reason": "competing intentional-backpressure "
-                                          "claim preserved; no dispatch "
-                                          "until investigators resolve"})
+                    decisions.append({
+                        "ref": "opposing",
+                        "observation_ids": ["obs:opposing"],
+                        "action": "existing", "target": opposing,
+                        "disposition": "defer",
+                        "rationale": "competing intentional-backpressure claim preserved; no dispatch until investigators resolve"})
                 return json.dumps({
-                    "tool": "apply_consolidation",
+                    "tool": "submit_decisions",
                     "args": {"batch_id": "large-fixture-final",
-                             "operations": ops},
+                             "decisions": decisions},
                     "reason": "batch singleton dispatch + opposing defer"})
             return json.dumps({"tool": "finish",
                                "args": {"summary": "done"},
@@ -276,6 +273,7 @@ def main(argv=None):
                     choices=["scripted", "local"])
     ap.add_argument("--model", default="hash")
     ap.add_argument("--out")
+    ap.add_argument("--output-tokens", type=int, default=8000)
     args = ap.parse_args(argv)
     embedder = kgmod.get_embedder(args.model)
     if args.judge == "scripted":
@@ -283,12 +281,12 @@ def main(argv=None):
         reports = [small_fixture(factory, embedder),
                    large_fixture(factory, embedder)]
     else:
-        from _common import local_ask
+        from lite.runtime_adapter import OpenAICompatibleAdapter
         judge = kgmod.get_judge("local")
         judge.start()
         try:
-            factory = lambda name, ids: (  # noqa: E731
-                lambda prompt: local_ask(prompt, max_tokens=8000))
+            factory = lambda name, ids: OpenAICompatibleAdapter(  # noqa: E731
+                max_tokens=args.output_tokens)
             reports = [small_fixture(factory, embedder),
                        large_fixture(factory, embedder)]
         finally:

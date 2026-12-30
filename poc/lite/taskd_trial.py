@@ -31,6 +31,7 @@ sys.path.insert(0, POC); sys.path.insert(0, os.path.join(POC, "scripts"))
 import kg as kgmod  # noqa: E402
 import lite  # noqa: E402
 from lite.agentic import AgenticConsolidator  # noqa: E402
+from lite.runtime_adapter import OpenAICompatibleAdapter  # noqa: E402
 from lite.dummy_workflow import DummyWorkflowSystem  # noqa: E402
 from lite.realistic_trial import TASKS, explore  # noqa: E402
 
@@ -45,49 +46,24 @@ PARTITIONS = [
      ["src/clip.mjs", "src/state.mjs", "src/ws-server.mjs"]],
 ]
 
-class UsageAsk:
-    """Local-model ask capturing usage/elapsed per call."""
+class UsageAsk(OpenAICompatibleAdapter):
+    """Local runtime adapter capturing usage + termination evidence."""
     def __init__(self, role="model", max_tokens=1400):
-        self.role = role; self.calls = []; self.max_tokens = max_tokens
+        super().__init__(max_tokens=max_tokens, role=role)
+        self.return_response = False
     def __call__(self, prompt, max_tokens=None):
-        max_tokens = max_tokens or self.max_tokens
-        body = json.dumps({"model": "local-model",
-            "messages": [{"role": "user", "content": prompt}],
-            "reasoning_effort": "low", "temperature": 0,
-            "max_tokens": max_tokens}).encode()
-        req = urllib.request.Request(
-            "http://127.0.0.1:8000/v1/chat/completions", data=body,
-            headers={"Content-Type": "application/json"})
-        t0 = time.time()
         try:
-            with urllib.request.urlopen(req, timeout=600) as r:
-                data = json.load(r)
+            response = super().__call__(prompt, max_tokens=max_tokens)
         except Exception as e:
-            self.calls.append({"role": self.role, "error": str(e),
-                "prompt_tokens": None, "completion_tokens": None,
-                "max_tokens": max_tokens,
-                "elapsed_s": round(time.time() - t0, 3)})
-            raise kgmod.ModelUnavailable(f"model endpoint: {e}",
-                                         retryable=True) from e
-        usage = data.get("usage") or {}
-        self.calls.append({"role": self.role,
-            "prompt_tokens": usage.get("prompt_tokens"),
-            "completion_tokens": usage.get("completion_tokens"),
-            "max_tokens": max_tokens,
-            "elapsed_s": round(time.time() - t0, 3),
-            "approx_prompt_tokens": max(1, len(prompt) // 4)})
-        return data["choices"][0]["message"].get("content") or ""
+            raise kgmod.ModelUnavailable(
+                f"model endpoint: {e}", retryable=True) from e
+        return response if self.return_response else response.text
     def totals(self):
-        return {"calls": len(self.calls),
-            "prompt_tokens": sum(c["prompt_tokens"] or 0 for c in self.calls),
-            "completion_tokens": sum(c["completion_tokens"] or 0 for c in self.calls),
-            "total_tokens": sum((c["prompt_tokens"] or 0) +
-                                (c["completion_tokens"] or 0)
-                                for c in self.calls),
-            "elapsed_s": round(sum(c.get("elapsed_s") or 0
-                                   for c in self.calls), 3),
-            "retries": sum(1 for c in self.calls if c.get("error")),
-            "max_tokens_per_call": self.max_tokens}
+        totals = super().totals()
+        totals["retries"] = totals.pop("errors")
+        totals["diagnostics"] = self.calls
+        totals["adapter_config"] = self.config()
+        return totals
 
 def parse_json(raw, default=None):
     try:
@@ -250,6 +226,8 @@ def arm_pipeline(observations, embedder, judge, ask, frozen_ids):
 def arm_agentic(observations, embedder, ask, frozen_ids, *,
                 batching=True, cap=8, arm="batch8"):
     kg = fresh_kg(embedder, observations)
+    if hasattr(ask, "return_response"):
+        ask.return_response = True
     workflow = DummyWorkflowSystem()
     result = {"model_calls": 0, "tool_calls": [], "passes": [],
               "receipts": [], "approx_tokens": 0}
@@ -259,13 +237,17 @@ def arm_agentic(observations, embedder, ask, frozen_ids, *,
         r = AgenticConsolidator(
             kg, ask, workflow_system=workflow, max_unclustered=cap,
             max_pending=cap, max_tool_calls=30, max_model_calls=30,
-            token_budget=400000, batching=batching).run()
+            token_budget=400000, batching=batching,
+            pass_index=pass_index, run_id=f"frozen31:{arm}").run()
         result["model_calls"] += r["model_calls"]
         result["tool_calls"] += [c["tool"] for c in r["tool_calls"]]
         result["receipts"] += r.get("receipts") or []
         result["approx_tokens"] += r["approx_tokens"]
         result["passes"].append({
             "pass": pass_index, "paused": r.get("paused"),
+            "diagnostics": r.get("diagnostics"),
+            "prepared_context": r.get("prepared_context"),
+            "unresolved": r.get("unresolved"),
             "model_calls": r["model_calls"],
             "pending_counts": r.get("pending_counts"),
             "scoped_outstanding": r.get("scoped_outstanding"),
@@ -443,6 +425,9 @@ def main(argv=None):
     ap.add_argument("--only-agentic", action="store_true")
     ap.add_argument("--resume-partial")
     ap.add_argument("--arms", help="comma-separated agentic arms")
+    ap.add_argument("--clean-output-tokens", type=int, default=16000)
+    ap.add_argument("--clean-repeats", type=int, default=0,
+                    help="repeat clean31 arm this many extra times")
     args = ap.parse_args(argv)
     os.makedirs(args.out, exist_ok=True)
     embedder = kgmod.get_embedder(args.model)
@@ -479,8 +464,12 @@ def main(argv=None):
             "initial_database_state": "fresh in-memory; clock 2026-12-29T12:00:00+00:00; no clusters/workflows",
             "output_limits": {"raw": 2000, "single8": 700,
                               "batch8": 5000, "batch31": 8000,
+                              "clean31": args.clean_output_tokens,
                               "pipeline_proposal": 900,
                               "reviewer": 4000},
+            "contract": "canonical structured decisions; runtime "
+                        "limits are adapter configuration, not "
+                        "consolidation requirements",
             "discovery": discovery_meta}
         gold_ask = make_ask("gold-freeze", 3000) if args.judge == "local" and not args.gold_file else None
         gold, gold_provenance = freeze_gold(
@@ -518,10 +507,16 @@ def main(argv=None):
                 judge.start()  # pipeline closes judge it was given
         if args.judge == "local":
             selected = set(args.arms.split(",")) if args.arms else None
-            for arm, batching, cap, max_tokens in [
+            arm_specs = [
                     ("single8", False, 8, 700),
                     ("batch8", True, 8, 5000),
-                    ("batch31", True, 31, 8000)]:
+                    ("batch31", True, 31, 8000),
+                    ("clean31", True, 31, args.clean_output_tokens)]
+            arm_specs += [
+                (f"clean31-r{i + 2}", True, 31,
+                 args.clean_output_tokens)
+                for i in range(args.clean_repeats)]
+            for arm, batching, cap, max_tokens in arm_specs:
                 if selected and arm not in selected:
                     continue
                 ask = make_ask(arm, max_tokens)

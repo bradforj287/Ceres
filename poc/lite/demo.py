@@ -45,41 +45,47 @@ def seed(kg):
     return linked["cluster_id"]
 
 def scripted_demo_model(linked_cluster_id):
+    """Deterministic synthetic agent using the canonical contract.
+
+    Pass 1 resolves the pre-existing linked cluster awaiting judgment;
+    pass 2 receives the five observations plus complete cluster
+    history in prepared context and submits all decisions together.
+    """
     return ScriptedModel([
-        {"tool": "counts", "args": {}, "reason": "assess volume"},
-        {"tool": "list_cluster_summaries", "args": {},
-         "reason": "few clusters; read summaries together"},
-        {"tool": "apply_consolidation", "args": {
-            "batch_id": "demo-batch-1", "operations": [
-                {"kind": "create", "ref": "legacy",
-                 "observations": ["obs:1", "obs:2"],
+        {"tool": "submit_decisions", "args": {
+            "batch_id": "demo-pending", "decisions": [{
+                "ref": "linked",
+                "observation_ids": ["obs:knob-jk3003"],
+                "action": "existing", "target": linked_cluster_id,
+                "disposition": "defer",
+                "rationale": "linked knob candidate awaits structured flow"}]},
+         "reason": "pending decisions first"},
+        {"tool": "finish", "args": {"summary": "pending decided"},
+         "reason": "scoped pending work decided"},
+        {"tool": "submit_decisions", "args": {
+            "batch_id": "demo-decisions", "decisions": [
+                {"ref": "legacy", "observation_ids": ["obs:1", "obs:2"],
+                 "action": "create",
                  "summary": "legacy_status_code appears unread",
-                 "reason": "two independent agreeing traces"},
-                {"kind": "dispatch", "target": "legacy",
+                 "disposition": "dispatch",
                  "title": "Investigate removing legacy_status_code",
-                 "reason": "concrete removal candidate, no prior workflow"},
-                {"kind": "create", "ref": "kdtree",
-                 "observations": ["obs:3"],
-                 "summary": "KDTreeImpl is dead code",
-                 "reason": "distinct signal"},
-                {"kind": "dispatch", "target": "kdtree",
+                 "rationale": "two independent agreeing traces; concrete removal candidate, no prior workflow"},
+                {"ref": "kdtree", "observation_ids": ["obs:3"],
+                 "action": "create", "summary": "KDTreeImpl is dead code",
+                 "disposition": "dispatch",
                  "title": "Investigate removing KDTreeImpl",
-                 "reason": "concrete dead-code claim"},
-                {"kind": "create", "ref": "keep",
-                 "observations": ["obs:4"],
+                 "rationale": "concrete dead-code claim"},
+                {"ref": "keep", "observation_ids": ["obs:4"],
+                 "action": "create",
                  "summary": "JK-3003 is permanent, do not remove",
-                 "reason": "keep claim preserved separately"},
-                {"kind": "defer", "target": "keep",
-                 "reason": "permanent keep claim; no removal dispatch"},
-                {"kind": "create", "ref": "cosmetic",
-                 "observations": ["obs:5"],
+                 "disposition": "defer",
+                 "rationale": "permanent keep claim; no removal dispatch"},
+                {"ref": "cosmetic", "observation_ids": ["obs:5"],
+                 "action": "create",
                  "summary": "settings icon slightly misaligned",
-                 "reason": "weak cosmetic signal"},
-                {"kind": "defer", "target": "cosmetic",
-                 "reason": "cosmetic, does not merit workflow slot"},
-                {"kind": "defer", "target": linked_cluster_id,
-                 "reason": "linked knob candidate awaits structured flow"},
-            ]}, "reason": "straightforward cases decided in one batch"},
+                 "disposition": "defer",
+                 "rationale": "cosmetic, does not merit workflow slot"},
+            ]}, "reason": "complete context; decisions submitted together"},
         {"tool": "finish", "args": {"summary": "batch complete"},
          "reason": "all scoped clusters decided"},
     ])
@@ -90,6 +96,8 @@ def main(argv=None):
     ap.add_argument("--model", default="hash")
     ap.add_argument("--path", default="agentic", choices=["agentic", "pipeline"])
     ap.add_argument("--out")
+    ap.add_argument("--output-tokens", type=int, default=8000,
+                    help="runtime-adapter per-response request limit")
     args = ap.parse_args(argv)
     out = args.out or tempfile.mkdtemp(prefix="ceres-lite-demo-")
     os.makedirs(out, exist_ok=True)
@@ -108,14 +116,39 @@ def main(argv=None):
         result = {"path": "pipeline", "model_calls": summary["model_calls"]}
     else:
         if args.judge == "local":
-            from _common import local_ask
+            from lite.runtime_adapter import OpenAICompatibleAdapter
             judge = kgmod.get_judge("local"); judge.start()
+            model = OpenAICompatibleAdapter(
+                max_tokens=args.output_tokens)
             try:
-                result = AgenticConsolidator(kg, lambda p: local_ask(p, max_tokens=1400), workflow_system=workflow, max_unclustered=20).run()
+                passes = []
+                for pass_index in range(8):
+                    result = AgenticConsolidator(
+                        kg, model, workflow_system=workflow,
+                        max_unclustered=20, pass_index=pass_index).run()
+                    passes.append(result)
+                    if not any(result["outstanding"].values()):
+                        break
+                result = {**passes[-1], "passes": passes,
+                          "model_calls": sum(p["model_calls"] for p in passes),
+                          "tool_calls": [c for p in passes for c in p["tool_calls"]],
+                          "diagnostics": [d for p in passes for d in p["diagnostics"]]}
             finally:
                 judge.close()
         else:
-            result = AgenticConsolidator(kg, scripted_demo_model(linked_cluster_id), workflow_system=workflow, max_unclustered=20).run()
+            model = scripted_demo_model(linked_cluster_id)
+            passes = []
+            for pass_index in range(8):
+                result = AgenticConsolidator(
+                    kg, model, workflow_system=workflow,
+                    max_unclustered=20, pass_index=pass_index).run()
+                passes.append(result)
+                if not any(result["outstanding"].values()):
+                    break
+            result = {**passes[-1], "passes": passes,
+                      "model_calls": sum(p["model_calls"] for p in passes),
+                      "tool_calls": [c for p in passes for c in p["tool_calls"]],
+                      "diagnostics": [d for p in passes for d in p["diagnostics"]]}
         print(f"agentic consolidator: model_calls={result['model_calls']} tool_calls={[c['tool'] for c in result['tool_calls']]}")
         for c in kg.list_clusters(limit=50):
             print(f"  cluster {c['id']} status={c['status']} workflow={c['workflow_state']} decision={c['dispatch_decision']} rep={c['representative_text'][:60]!r}")

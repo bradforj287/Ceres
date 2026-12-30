@@ -1,0 +1,2852 @@
+{
+ "date": "2026-12-30",
+ "scope": "reference-implementation cleanup; frozen 31 observations and small fixtures; scripted and local-model inference labelled separately",
+ "verdict": {
+  "client_cap_caused_historical_batch_failures": false,
+  "confidence": "high for most retained failing arms; exact early-stop mechanism unknown because original finish reasons/raw responses were not preserved",
+  "summary": "Retained completion-token totals make cap hits arithmetically impossible in four failing arms and allow at most one in the others, while each arm had many unparseable replies. The old client discarded finish_reason/reasoning/raw text and omitted its parse-retry notice, so 'truncated' was an inference. Likely mechanism: early stop or special-token/recipient cut with incomplete/malformed prompt-embedded JSON at low reasoning strength. Raising caps was not the fix.",
+  "historical_cap_arithmetic": [
+   {
+    "run": "recovery3 batch8",
+    "calls": 23,
+    "completion_tokens": 6356,
+    "cap": 5000,
+    "max_possible_cap_hits": 1,
+    "unparseable_pauses": 5
+   },
+   {
+    "run": "recovery3 batch31",
+    "calls": 11,
+    "completion_tokens": 5529,
+    "cap": 8000,
+    "max_possible_cap_hits": 0,
+    "unparseable_pauses": 3
+   },
+   {
+    "run": "recovery3 batch8-r2",
+    "calls": 9,
+    "completion_tokens": 2354,
+    "cap": 5000,
+    "max_possible_cap_hits": 0,
+    "unparseable_pauses": 3
+   },
+   {
+    "run": "recovery4 batch8",
+    "calls": 40,
+    "completion_tokens": 8603,
+    "cap": 5000,
+    "max_possible_cap_hits": 1,
+    "unparseable_pauses": 8
+   },
+   {
+    "run": "recovery4 batch31",
+    "calls": 20,
+    "completion_tokens": 6270,
+    "cap": 8000,
+    "max_possible_cap_hits": 0,
+    "unparseable_pauses": 4
+   },
+   {
+    "run": "recovery4 batch8-r2",
+    "calls": 45,
+    "completion_tokens": 9988,
+    "cap": 5000,
+    "max_possible_cap_hits": 1,
+    "unparseable_pauses": 8
+   },
+   {
+    "run": "recovery5 batch8",
+    "calls": 9,
+    "completion_tokens": 1805,
+    "cap": 5000,
+    "max_possible_cap_hits": 0,
+    "unparseable_pauses": 3
+   },
+   {
+    "run": "recovery5 batch8-r2",
+    "calls": 9,
+    "completion_tokens": 1805,
+    "cap": 5000,
+    "max_possible_cap_hits": 0,
+    "unparseable_pauses": 3
+   }
+  ],
+  "exception": "raw arm used 1992/2000 completion tokens and parsed; that cap genuinely was at its boundary"
+ },
+ "serving_config": {
+  "host": "Mac mini, Apple M6, 32 GiB, macOS 27.2",
+  "checkpoint": "local 30B INT4 ExecuTorch snapshot e290bb1556dce9ffc4d90b19ee819ea3b5ad89f9",
+  "variant": "metal-int4-text-vision",
+  "quantization": "INT4 ExecuTorch/MLX export; exact scheme inside .pte unknown",
+  "server": "local-inference 0.1.0rc7",
+  "startup": "flagless serve, cwd ~/local-model-test, no --config",
+  "context_capacity": 131072,
+  "default_max_tokens": 16384,
+  "concurrency": 4,
+  "prefix_cache_entries": 8,
+  "speculative_decoding": "DFlash2, draft block 16, up to 7 proposals",
+  "chat_template": "bundled local-model template; injects system prompt/current date (~150 prompt tokens); effort low=8 medium=32 high=256 xhigh=512; omitted effort defaults xhigh",
+  "client_generation": {
+   "reasoning_effort": "low",
+   "temperature": 0,
+   "top_p": "omitted -> 1.0",
+   "top_k": "omitted -> 0/off",
+   "seed": "omitted -> 0",
+   "stop": null
+  },
+  "max_tokens_semantics": "counts reasoning + content + specials; finish_reason length distinguishes cap hit",
+  "tool_json_modes": "native ATEM tool calling supported; tool_choice auto/none only; parallel_tool_calls false rejected; response_format json_object/json_schema and guided_json rejected HTTP 400; no constrained JSON decoding",
+  "unknowns": [
+   "exact INT4 scheme/DFlash composition",
+   "precise historical early-stop mechanism",
+   "whether <=1 reply in some batch8 arms hit cap",
+   "effective EOS token id in worker",
+   "medium-effort effect on malformation"
+  ]
+ },
+ "diagnosis_experiments": {
+  "input_label": "frozen observations (private text withheld)",
+  "input_sha256": "f87c26d3492ff1183ae5e7c8f03adefbe49b07feabf29c5e1555c68db6869574",
+  "observation_count": 31,
+  "serving_config_probe": {
+   "adapter": "openai-compatible",
+   "base_url": "http://127.0.0.1:8000/v1",
+   "requested_model": "local-model",
+   "requested_max_tokens": 8000,
+   "reasoning_effort": "low",
+   "temperature": 0,
+   "stop": null,
+   "native_tools_requested": false,
+   "response_format_requested": false,
+   "timeout_s": 600,
+   "checkpoint": "unknown",
+   "quantization": "unknown",
+   "server": "unknown",
+   "server_version": "unknown",
+   "startup_options": "unknown",
+   "context_capacity": 131072,
+   "effective_generation_limit": "unknown",
+   "chat_template": "unknown",
+   "tool_json_modes": "unknown",
+   "served_model_id": "local-model"
+  },
+  "experiments": {
+   "A_reconstruction_original_cap": {
+    "label": "A",
+    "prompt_sha256": "1f65a5254db50ad74c8a028daa0e4180cae9b8fb3dd64efeda8f49a46695255b",
+    "prompt_chars": 16796,
+    "requested_max_tokens": 5000,
+    "adapter_config": {
+     "adapter": "openai-compatible",
+     "base_url": "http://127.0.0.1:8000/v1",
+     "requested_model": "local-model",
+     "requested_max_tokens": 5000,
+     "reasoning_effort": "low",
+     "temperature": 0,
+     "stop": null,
+     "native_tools_requested": false,
+     "response_format_requested": false,
+     "timeout_s": 600
+    },
+    "diagnostics": {
+     "role": "A",
+     "prompt_sha256": "1f65a5254db50ad74c8a028daa0e4180cae9b8fb3dd64efeda8f49a46695255b",
+     "prompt_chars": 16796,
+     "requested_max_tokens": 5000,
+     "effective_max_tokens": "unknown",
+     "reasoning_effort": "low",
+     "temperature": 0,
+     "stop": null,
+     "http_status": 200,
+     "response_model": "local-model",
+     "finish_reason": "stop",
+     "stop_reason": null,
+     "prompt_tokens": 4105,
+     "completion_tokens": 2540,
+     "total_tokens": 6645,
+     "reasoning_tokens": 347,
+     "latency_s": 99.154,
+     "response_chars": 9909,
+     "has_text": true,
+     "native_tool_call_count": 0,
+     "usage": {
+      "prompt_tokens": 4105,
+      "completion_tokens": 2540,
+      "total_tokens": 6645,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "completion_tokens_details": {
+       "reasoning_tokens": 347
+      }
+     }
+    },
+    "outcome": "parsed",
+    "tool": "apply_consolidation",
+    "operation_count": 46
+   },
+   "B_vary_output": [
+    {
+     "label": "B-8000",
+     "prompt_sha256": "1f65a5254db50ad74c8a028daa0e4180cae9b8fb3dd64efeda8f49a46695255b",
+     "prompt_chars": 16796,
+     "requested_max_tokens": 8000,
+     "adapter_config": {
+      "adapter": "openai-compatible",
+      "base_url": "http://127.0.0.1:8000/v1",
+      "requested_model": "local-model",
+      "requested_max_tokens": 8000,
+      "reasoning_effort": "low",
+      "temperature": 0,
+      "stop": null,
+      "native_tools_requested": false,
+      "response_format_requested": false,
+      "timeout_s": 600
+     },
+     "diagnostics": {
+      "role": "B-8000",
+      "prompt_sha256": "1f65a5254db50ad74c8a028daa0e4180cae9b8fb3dd64efeda8f49a46695255b",
+      "prompt_chars": 16796,
+      "requested_max_tokens": 8000,
+      "effective_max_tokens": "unknown",
+      "reasoning_effort": "low",
+      "temperature": 0,
+      "stop": null,
+      "http_status": 200,
+      "response_model": "local-model",
+      "finish_reason": "stop",
+      "stop_reason": null,
+      "prompt_tokens": 4105,
+      "completion_tokens": 2618,
+      "total_tokens": 6723,
+      "reasoning_tokens": 302,
+      "latency_s": 98.424,
+      "response_chars": 10574,
+      "has_text": true,
+      "native_tool_call_count": 0,
+      "usage": {
+       "prompt_tokens": 4105,
+       "completion_tokens": 2618,
+       "total_tokens": 6723,
+       "prompt_tokens_details": {
+        "cached_tokens": 4104
+       },
+       "completion_tokens_details": {
+        "reasoning_tokens": 302
+       }
+      }
+     },
+     "outcome": "parsed",
+     "tool": "apply_consolidation",
+     "operation_count": 44
+    },
+    {
+     "label": "B-16000",
+     "prompt_sha256": "1f65a5254db50ad74c8a028daa0e4180cae9b8fb3dd64efeda8f49a46695255b",
+     "prompt_chars": 16796,
+     "requested_max_tokens": 16000,
+     "adapter_config": {
+      "adapter": "openai-compatible",
+      "base_url": "http://127.0.0.1:8000/v1",
+      "requested_model": "local-model",
+      "requested_max_tokens": 16000,
+      "reasoning_effort": "low",
+      "temperature": 0,
+      "stop": null,
+      "native_tools_requested": false,
+      "response_format_requested": false,
+      "timeout_s": 600
+     },
+     "diagnostics": {
+      "role": "B-16000",
+      "prompt_sha256": "1f65a5254db50ad74c8a028daa0e4180cae9b8fb3dd64efeda8f49a46695255b",
+      "prompt_chars": 16796,
+      "requested_max_tokens": 16000,
+      "effective_max_tokens": "unknown",
+      "reasoning_effort": "low",
+      "temperature": 0,
+      "stop": null,
+      "http_status": 200,
+      "response_model": "local-model",
+      "finish_reason": "stop",
+      "stop_reason": null,
+      "prompt_tokens": 4105,
+      "completion_tokens": 2618,
+      "total_tokens": 6723,
+      "reasoning_tokens": 302,
+      "latency_s": 98.47,
+      "response_chars": 10574,
+      "has_text": true,
+      "native_tool_call_count": 0,
+      "usage": {
+       "prompt_tokens": 4105,
+       "completion_tokens": 2618,
+       "total_tokens": 6723,
+       "prompt_tokens_details": {
+        "cached_tokens": 4104
+       },
+       "completion_tokens_details": {
+        "reasoning_tokens": 302
+       }
+      }
+     },
+     "outcome": "parsed",
+     "tool": "apply_consolidation",
+     "operation_count": 44
+    },
+    {
+     "label": "B-32000",
+     "prompt_sha256": "1f65a5254db50ad74c8a028daa0e4180cae9b8fb3dd64efeda8f49a46695255b",
+     "prompt_chars": 16796,
+     "requested_max_tokens": 32000,
+     "adapter_config": {
+      "adapter": "openai-compatible",
+      "base_url": "http://127.0.0.1:8000/v1",
+      "requested_model": "local-model",
+      "requested_max_tokens": 32000,
+      "reasoning_effort": "low",
+      "temperature": 0,
+      "stop": null,
+      "native_tools_requested": false,
+      "response_format_requested": false,
+      "timeout_s": 600
+     },
+     "diagnostics": {
+      "role": "B-32000",
+      "prompt_sha256": "1f65a5254db50ad74c8a028daa0e4180cae9b8fb3dd64efeda8f49a46695255b",
+      "prompt_chars": 16796,
+      "requested_max_tokens": 32000,
+      "effective_max_tokens": "unknown",
+      "reasoning_effort": "low",
+      "temperature": 0,
+      "stop": null,
+      "http_status": 200,
+      "response_model": "local-model",
+      "finish_reason": "stop",
+      "stop_reason": null,
+      "prompt_tokens": 4105,
+      "completion_tokens": 2618,
+      "total_tokens": 6723,
+      "reasoning_tokens": 302,
+      "latency_s": 98.491,
+      "response_chars": 10574,
+      "has_text": true,
+      "native_tool_call_count": 0,
+      "usage": {
+       "prompt_tokens": 4105,
+       "completion_tokens": 2618,
+       "total_tokens": 6723,
+       "prompt_tokens_details": {
+        "cached_tokens": 4104
+       },
+       "completion_tokens_details": {
+        "reasoning_tokens": 302
+       }
+      }
+     },
+     "outcome": "parsed",
+     "tool": "apply_consolidation",
+     "operation_count": 44
+    }
+   ],
+   "C_format_fixed_16000": {
+    "structured": {
+     "label": "C-structured",
+     "prompt_sha256": "61811b6d8bfbaa41566dd02cb88748127647623a5f185f780af48a82c973fb2d",
+     "prompt_chars": 21426,
+     "requested_max_tokens": 16000,
+     "adapter_config": {
+      "adapter": "openai-compatible",
+      "base_url": "http://127.0.0.1:8000/v1",
+      "requested_model": "local-model",
+      "requested_max_tokens": 16000,
+      "reasoning_effort": "low",
+      "temperature": 0,
+      "stop": null,
+      "native_tools_requested": false,
+      "response_format_requested": false,
+      "timeout_s": 600
+     },
+     "diagnostics": {
+      "role": "C-structured",
+      "prompt_sha256": "61811b6d8bfbaa41566dd02cb88748127647623a5f185f780af48a82c973fb2d",
+      "prompt_chars": 21426,
+      "requested_max_tokens": 16000,
+      "effective_max_tokens": "unknown",
+      "reasoning_effort": "low",
+      "temperature": 0,
+      "stop": null,
+      "http_status": 200,
+      "response_model": "local-model",
+      "finish_reason": "stop",
+      "stop_reason": null,
+      "prompt_tokens": 5114,
+      "completion_tokens": 2695,
+      "total_tokens": 7809,
+      "reasoning_tokens": 548,
+      "latency_s": 115.659,
+      "response_chars": 8767,
+      "has_text": true,
+      "native_tool_call_count": 0,
+      "usage": {
+       "prompt_tokens": 5114,
+       "completion_tokens": 2695,
+       "total_tokens": 7809,
+       "prompt_tokens_details": {
+        "cached_tokens": 0
+       },
+       "completion_tokens_details": {
+        "reasoning_tokens": 548
+       }
+      }
+     },
+     "outcome": "parsed",
+     "tool": "submit_decisions",
+     "operation_count": 23
+    },
+    "legacy_line": {
+     "label": "C-legacy",
+     "prompt_sha256": "020bba642fa9d74df2f0b0b0105b7276f9665acc1103d9292a42109eefc9d0ba",
+     "prompt_chars": 16650,
+     "requested_max_tokens": 16000,
+     "adapter_config": {
+      "adapter": "openai-compatible",
+      "base_url": "http://127.0.0.1:8000/v1",
+      "requested_model": "local-model",
+      "requested_max_tokens": 16000,
+      "reasoning_effort": "low",
+      "temperature": 0,
+      "stop": null,
+      "native_tools_requested": false,
+      "response_format_requested": false,
+      "timeout_s": 600
+     },
+     "diagnostics": {
+      "role": "C-legacy",
+      "prompt_sha256": "020bba642fa9d74df2f0b0b0105b7276f9665acc1103d9292a42109eefc9d0ba",
+      "prompt_chars": 16650,
+      "requested_max_tokens": 16000,
+      "effective_max_tokens": "unknown",
+      "reasoning_effort": "low",
+      "temperature": 0,
+      "stop": null,
+      "http_status": 200,
+      "response_model": "local-model",
+      "finish_reason": "stop",
+      "stop_reason": null,
+      "prompt_tokens": 4078,
+      "completion_tokens": 1684,
+      "total_tokens": 5762,
+      "reasoning_tokens": 466,
+      "latency_s": 75.232,
+      "response_chars": 5011,
+      "has_text": true,
+      "native_tool_call_count": 0,
+      "usage": {
+       "prompt_tokens": 4078,
+       "completion_tokens": 1684,
+       "total_tokens": 5762,
+       "prompt_tokens_details": {
+        "cached_tokens": 0
+       },
+       "completion_tokens_details": {
+        "reasoning_tokens": 466
+       }
+      }
+     },
+     "outcome": "parsed",
+     "tool": "apply_consolidation",
+     "operation_count": 44
+    },
+    "native_tool_schema_initial_adapter_bug": {
+     "label": "C-native",
+     "prompt_sha256": "61811b6d8bfbaa41566dd02cb88748127647623a5f185f780af48a82c973fb2d",
+     "prompt_chars": 21426,
+     "requested_max_tokens": 16000,
+     "adapter_config": {
+      "adapter": "openai-compatible",
+      "base_url": "http://127.0.0.1:8000/v1",
+      "requested_model": "local-model",
+      "requested_max_tokens": 16000,
+      "reasoning_effort": "low",
+      "temperature": 0,
+      "stop": null,
+      "native_tools_requested": true,
+      "response_format_requested": false,
+      "timeout_s": 600
+     },
+     "diagnostics": {
+      "role": "C-native",
+      "prompt_sha256": "61811b6d8bfbaa41566dd02cb88748127647623a5f185f780af48a82c973fb2d",
+      "prompt_chars": 21426,
+      "requested_max_tokens": 16000,
+      "effective_max_tokens": "unknown",
+      "reasoning_effort": "low",
+      "temperature": 0,
+      "stop": null,
+      "http_status": 200,
+      "response_model": "local-model",
+      "finish_reason": "tool_calls",
+      "stop_reason": null,
+      "prompt_tokens": 5649,
+      "completion_tokens": 2563,
+      "total_tokens": 8212,
+      "reasoning_tokens": 328,
+      "latency_s": 110.348,
+      "response_chars": 101,
+      "has_text": true,
+      "native_tool_call_count": 1,
+      "usage": {
+       "prompt_tokens": 5649,
+       "completion_tokens": 2563,
+       "total_tokens": 8212,
+       "prompt_tokens_details": {
+        "cached_tokens": 0
+       },
+       "completion_tokens_details": {
+        "reasoning_tokens": 328
+       }
+      }
+     },
+     "outcome": "parse_rejected",
+     "parse_category": "invalid_structure",
+     "parse_error": "no JSON object in response",
+     "parse_offset": 0,
+     "operation_count": 0
+    },
+    "native_tool_schema_after_fix": {
+     "label": "C-native-rerun",
+     "prompt_sha256": "61811b6d8bfbaa41566dd02cb88748127647623a5f185f780af48a82c973fb2d",
+     "prompt_chars": 21426,
+     "requested_max_tokens": 16000,
+     "adapter_config": {
+      "adapter": "openai-compatible",
+      "base_url": "http://127.0.0.1:8000/v1",
+      "requested_model": "local-model",
+      "requested_max_tokens": 16000,
+      "reasoning_effort": "low",
+      "temperature": 0,
+      "stop": null,
+      "native_tools_requested": true,
+      "response_format_requested": false,
+      "timeout_s": 600
+     },
+     "diagnostics": {
+      "role": "C-native-rerun",
+      "prompt_sha256": "61811b6d8bfbaa41566dd02cb88748127647623a5f185f780af48a82c973fb2d",
+      "prompt_chars": 21426,
+      "requested_max_tokens": 16000,
+      "effective_max_tokens": "unknown",
+      "reasoning_effort": "low",
+      "temperature": 0,
+      "stop": null,
+      "http_status": 200,
+      "response_model": "local-model",
+      "finish_reason": "tool_calls",
+      "stop_reason": null,
+      "prompt_tokens": 5649,
+      "completion_tokens": 2563,
+      "total_tokens": 8212,
+      "reasoning_tokens": 328,
+      "latency_s": 108.546,
+      "response_chars": 8844,
+      "has_text": true,
+      "native_tool_call_count": 1,
+      "usage": {
+       "prompt_tokens": 5649,
+       "completion_tokens": 2563,
+       "total_tokens": 8212,
+       "prompt_tokens_details": {
+        "cached_tokens": 0
+       },
+       "completion_tokens_details": {
+        "reasoning_tokens": 328
+       }
+      }
+     },
+     "outcome": "parsed",
+     "tool": "submit_decisions",
+     "operation_count": 23
+    }
+   },
+   "D_clean_contract_repeats": [
+    {
+     "label": "D-1",
+     "prompt_sha256": "61811b6d8bfbaa41566dd02cb88748127647623a5f185f780af48a82c973fb2d",
+     "prompt_chars": 21426,
+     "requested_max_tokens": 16000,
+     "adapter_config": {
+      "adapter": "openai-compatible",
+      "base_url": "http://127.0.0.1:8000/v1",
+      "requested_model": "local-model",
+      "requested_max_tokens": 16000,
+      "reasoning_effort": "low",
+      "temperature": 0,
+      "stop": null,
+      "native_tools_requested": false,
+      "response_format_requested": false,
+      "timeout_s": 600
+     },
+     "diagnostics": {
+      "role": "D-1",
+      "prompt_sha256": "61811b6d8bfbaa41566dd02cb88748127647623a5f185f780af48a82c973fb2d",
+      "prompt_chars": 21426,
+      "requested_max_tokens": 16000,
+      "effective_max_tokens": "unknown",
+      "reasoning_effort": "low",
+      "temperature": 0,
+      "stop": null,
+      "http_status": 200,
+      "response_model": "local-model",
+      "finish_reason": "stop",
+      "stop_reason": null,
+      "prompt_tokens": 5114,
+      "completion_tokens": 2690,
+      "total_tokens": 7804,
+      "reasoning_tokens": 545,
+      "latency_s": 109.771,
+      "response_chars": 8834,
+      "has_text": true,
+      "native_tool_call_count": 0,
+      "usage": {
+       "prompt_tokens": 5114,
+       "completion_tokens": 2690,
+       "total_tokens": 7804,
+       "prompt_tokens_details": {
+        "cached_tokens": 5113
+       },
+       "completion_tokens_details": {
+        "reasoning_tokens": 545
+       }
+      }
+     },
+     "outcome": "parsed",
+     "tool": "submit_decisions",
+     "operation_count": 23
+    },
+    {
+     "label": "D-2",
+     "prompt_sha256": "61811b6d8bfbaa41566dd02cb88748127647623a5f185f780af48a82c973fb2d",
+     "prompt_chars": 21426,
+     "requested_max_tokens": 16000,
+     "adapter_config": {
+      "adapter": "openai-compatible",
+      "base_url": "http://127.0.0.1:8000/v1",
+      "requested_model": "local-model",
+      "requested_max_tokens": 16000,
+      "reasoning_effort": "low",
+      "temperature": 0,
+      "stop": null,
+      "native_tools_requested": false,
+      "response_format_requested": false,
+      "timeout_s": 600
+     },
+     "diagnostics": {
+      "role": "D-2",
+      "prompt_sha256": "61811b6d8bfbaa41566dd02cb88748127647623a5f185f780af48a82c973fb2d",
+      "prompt_chars": 21426,
+      "requested_max_tokens": 16000,
+      "effective_max_tokens": "unknown",
+      "reasoning_effort": "low",
+      "temperature": 0,
+      "stop": null,
+      "http_status": 200,
+      "response_model": "local-model",
+      "finish_reason": "stop",
+      "stop_reason": null,
+      "prompt_tokens": 5114,
+      "completion_tokens": 2690,
+      "total_tokens": 7804,
+      "reasoning_tokens": 545,
+      "latency_s": 110.346,
+      "response_chars": 8834,
+      "has_text": true,
+      "native_tool_call_count": 0,
+      "usage": {
+       "prompt_tokens": 5114,
+       "completion_tokens": 2690,
+       "total_tokens": 7804,
+       "prompt_tokens_details": {
+        "cached_tokens": 5113
+       },
+       "completion_tokens_details": {
+        "reasoning_tokens": 545
+       }
+      }
+     },
+     "outcome": "parsed",
+     "tool": "submit_decisions",
+     "operation_count": 23
+    },
+    {
+     "label": "D-3",
+     "prompt_sha256": "61811b6d8bfbaa41566dd02cb88748127647623a5f185f780af48a82c973fb2d",
+     "prompt_chars": 21426,
+     "requested_max_tokens": 16000,
+     "adapter_config": {
+      "adapter": "openai-compatible",
+      "base_url": "http://127.0.0.1:8000/v1",
+      "requested_model": "local-model",
+      "requested_max_tokens": 16000,
+      "reasoning_effort": "low",
+      "temperature": 0,
+      "stop": null,
+      "native_tools_requested": false,
+      "response_format_requested": false,
+      "timeout_s": 600
+     },
+     "diagnostics": {
+      "role": "D-3",
+      "prompt_sha256": "61811b6d8bfbaa41566dd02cb88748127647623a5f185f780af48a82c973fb2d",
+      "prompt_chars": 21426,
+      "requested_max_tokens": 16000,
+      "effective_max_tokens": "unknown",
+      "reasoning_effort": "low",
+      "temperature": 0,
+      "stop": null,
+      "http_status": 200,
+      "response_model": "local-model",
+      "finish_reason": "stop",
+      "stop_reason": null,
+      "prompt_tokens": 5114,
+      "completion_tokens": 2690,
+      "total_tokens": 7804,
+      "reasoning_tokens": 545,
+      "latency_s": 112.989,
+      "response_chars": 8834,
+      "has_text": true,
+      "native_tool_call_count": 0,
+      "usage": {
+       "prompt_tokens": 5114,
+       "completion_tokens": 2690,
+       "total_tokens": 7804,
+       "prompt_tokens_details": {
+        "cached_tokens": 5113
+       },
+       "completion_tokens_details": {
+        "reasoning_tokens": 545
+       }
+      }
+     },
+     "outcome": "parsed",
+     "tool": "submit_decisions",
+     "operation_count": 23
+    }
+   ]
+  },
+  "interpretation_rules": {
+   "length_stop_plus_higher_limit_success": "supports client-cap hypothesis",
+   "normal_stop_invalid_syntax": "points to formatting/model behavior",
+   "absent_finish_reason": "cause remains uncertain",
+   "reconstruction_limit": "mechanism evidence only; original prompts/responses and finish reasons were not preserved"
+  }
+ },
+ "clean_contract_frozen31": {
+  "manifest": {
+   "input_sha256": "f87c26d3492ff1183ae5e7c8f03adefbe49b07feabf29c5e1555c68db6869574",
+   "observations": 31,
+   "observation_ids": [
+    "obs:observer-0-1",
+    "obs:observer-0-2",
+    "obs:observer-0-3",
+    "obs:observer-1-1",
+    "obs:observer-1-2",
+    "obs:observer-1-3",
+    "obs:observer-1-4",
+    "obs:observer-2-1",
+    "obs:observer-2-2",
+    "obs:observer-2-3",
+    "obs:observer-2-4",
+    "obs:observer-3-1",
+    "obs:observer-3-2",
+    "obs:observer-3-3",
+    "obs:observer-3-4",
+    "obs:observer-4-1",
+    "obs:observer-4-2",
+    "obs:observer-4-3",
+    "obs:observer-4-4",
+    "obs:observer-5-1",
+    "obs:observer-5-2",
+    "obs:observer-5-3",
+    "obs:observer-5-4",
+    "obs:observer-6-1",
+    "obs:observer-6-2",
+    "obs:observer-6-3",
+    "obs:observer-6-4",
+    "obs:observer-7-1",
+    "obs:observer-7-2",
+    "obs:observer-7-3",
+    "obs:observer-7-4"
+   ],
+   "model": "local-model",
+   "embedding_model": "BAAI/bge-m3",
+   "effort": "low",
+   "temperature": 0,
+   "initial_database_state": "fresh in-memory; clock 2026-12-29T12:00:00+00:00; no clusters/workflows",
+   "output_limits": {
+    "raw": 2000,
+    "single8": 700,
+    "batch8": 5000,
+    "batch31": 8000,
+    "clean31": 16000,
+    "pipeline_proposal": 900,
+    "reviewer": 4000
+   },
+   "contract": "canonical structured decisions; runtime limits are adapter configuration, not consolidation requirements",
+   "discovery": {},
+   "gold_provenance": "frozen prior model-generated reference (model agreement)",
+   "gold_count": 23,
+   "gold_sha256": "1e4f21e43eb627779d6f8bcc9612391fb357af0e0c6427c82bfe1b97839f1c16"
+  },
+  "reference_labels": "23 frozen prior model-generated labels; scores are model agreement, not independent human ground truth",
+  "arms": {
+   "clean31": {
+    "scoring": {
+     "candidates_recognized": 23,
+     "distinct_gold_recognized": 23,
+     "misses": 0,
+     "missed_gold_indices": [],
+     "duplicate_candidates": 0,
+     "false_splits": 0,
+     "false_merges": 0,
+     "competing_collapsed": 0,
+     "verdicts": {
+      "verified": 23
+     },
+     "decisions": {
+      "dispatched": 10,
+      "deferred": 13
+     },
+     "distinct_gold_dispatched": 10,
+     "dispatched_gold_indices": [
+      0,
+      2,
+      3,
+      5,
+      6,
+      8,
+      9,
+      12,
+      14,
+      20
+     ],
+     "consolidation_tokens": 15917,
+     "model_calls": 2,
+     "elapsed_s": 152.735,
+     "tokens_per_recognized_issue": 692.0,
+     "tokens_per_useful_dispatch": 1591.7
+    },
+    "model_calls": 2,
+    "tool_call_counts": {
+     "submit_decisions": 1
+    },
+    "outstanding_final": {
+     "unclustered": 0,
+     "awaiting_judgment": 0,
+     "reserved_dispatch": 0
+    },
+    "workflow_created_count": 10,
+    "passes": [
+     {
+      "pass": 0,
+      "paused": null,
+      "model_calls": 2,
+      "pending_counts": {
+       "unclustered": 0,
+       "awaiting_judgment": 0,
+       "reserved_dispatch": 0
+      },
+      "scoped_outstanding": {
+       "remaining_observation_ids": [],
+       "awaiting_cluster_ids": [],
+       "reserved_cluster_ids": []
+      },
+      "diagnostics": [
+       {
+        "run_id": "frozen31:clean31",
+        "pass": 0,
+        "turn": 1,
+        "prompt_sha256": "7299e41bc94d8e4a38ecd0bee32a674da65f5d7d6315e9b47066da3821377496",
+        "prompt_chars": 20122,
+        "requested_max_tokens": 16000,
+        "effective_max_tokens": "unknown",
+        "outstanding_before": {
+         "unclustered": 31,
+         "awaiting_judgment": 0,
+         "reserved_dispatch": 0
+        },
+        "history_omitted_records": 0,
+        "retry": false,
+        "role": "clean31",
+        "reasoning_effort": "low",
+        "temperature": 0,
+        "stop": null,
+        "http_status": 200,
+        "response_model": "local-model",
+        "finish_reason": "stop",
+        "stop_reason": null,
+        "prompt_tokens": 5162,
+        "completion_tokens": 2901,
+        "total_tokens": 8063,
+        "reasoning_tokens": 563,
+        "latency_s": 127.973,
+        "response_chars": 9594,
+        "has_text": true,
+        "native_tool_call_count": 0,
+        "usage": {
+         "prompt_tokens": 5162,
+         "completion_tokens": 2901,
+         "total_tokens": 8063,
+         "prompt_tokens_details": {
+          "cached_tokens": 0
+         },
+         "completion_tokens_details": {
+          "reasoning_tokens": 563
+         }
+        },
+        "parse_outcome": "accepted",
+        "tool": "submit_decisions",
+        "operation_count": 23,
+        "validation_outcome": "accepted",
+        "outstanding_after": {
+         "unclustered": 0,
+         "awaiting_judgment": 0,
+         "reserved_dispatch": 0
+        }
+       },
+       {
+        "run_id": "frozen31:clean31",
+        "pass": 0,
+        "turn": 2,
+        "prompt_sha256": "dad5b798dcddd66f9366b9a071acf7b8d1f363c1d1e9513b9fcc1543ab985357",
+        "prompt_chars": 25713,
+        "requested_max_tokens": 16000,
+        "effective_max_tokens": "unknown",
+        "outstanding_before": {
+         "unclustered": 0,
+         "awaiting_judgment": 0,
+         "reserved_dispatch": 0
+        },
+        "history_omitted_records": 0,
+        "retry": false,
+        "role": "clean31",
+        "reasoning_effort": "low",
+        "temperature": 0,
+        "stop": null,
+        "http_status": 200,
+        "response_model": "local-model",
+        "finish_reason": "stop",
+        "stop_reason": null,
+        "prompt_tokens": 7763,
+        "completion_tokens": 91,
+        "total_tokens": 7854,
+        "reasoning_tokens": 12,
+        "latency_s": 24.762,
+        "response_chars": 269,
+        "has_text": true,
+        "native_tool_call_count": 0,
+        "usage": {
+         "prompt_tokens": 7763,
+         "completion_tokens": 91,
+         "total_tokens": 7854,
+         "prompt_tokens_details": {
+          "cached_tokens": 0
+         },
+         "completion_tokens_details": {
+          "reasoning_tokens": 12
+         }
+        },
+        "parse_outcome": "accepted",
+        "tool": "finish",
+        "operation_count": 1,
+        "validation_outcome": "accepted",
+        "outstanding_after": {
+         "unclustered": 0,
+         "awaiting_judgment": 0,
+         "reserved_dispatch": 0
+        }
+       }
+      ],
+      "prepared_context": {
+       "counts": {
+        "observations_by_status": {
+         "active": 31
+        },
+        "unclustered_active": 31,
+        "clusters_by_status": {},
+        "clusters_by_workflow_state": {},
+        "work_by_status": {},
+        "active_clusters": 0,
+        "outstanding": {
+         "unclustered": 31,
+         "awaiting_judgment": 0,
+         "reserved_dispatch": 0
+        }
+       },
+       "selected_observation_count": 31,
+       "total_unclustered": 31,
+       "observations_complete": true,
+       "awaiting_judgment": [],
+       "reserved_dispatch_cluster_ids": [],
+       "cluster_history": {
+        "state": "empty",
+        "total": 0,
+        "returned": 0,
+        "next_cursor": null,
+        "complete": true,
+        "summaries": [],
+        "prior_outcomes": {},
+        "prior_outcomes_complete": true
+       },
+       "budgets": {
+        "max_model_calls": 30,
+        "max_tool_calls": 30,
+        "approx_token_budget": 400000,
+        "output_token_limit_per_response": 16000,
+        "summary_context_limit": 32
+       }
+      },
+      "unresolved": []
+     }
+    ],
+    "usage": {
+     "calls": 2,
+     "prompt_tokens": 12925,
+     "completion_tokens": 2992,
+     "total_tokens": 15917,
+     "elapsed_s": 152.735,
+     "finish_reasons": [
+      "stop",
+      "stop"
+     ],
+     "max_tokens_per_call": 16000,
+     "retries": 0
+    },
+    "per_turn_diagnostics": [
+     {
+      "role": "clean31",
+      "prompt_sha256": "7299e41bc94d8e4a38ecd0bee32a674da65f5d7d6315e9b47066da3821377496",
+      "prompt_chars": 20122,
+      "requested_max_tokens": 16000,
+      "effective_max_tokens": "unknown",
+      "reasoning_effort": "low",
+      "temperature": 0,
+      "stop": null,
+      "http_status": 200,
+      "response_model": "local-model",
+      "finish_reason": "stop",
+      "stop_reason": null,
+      "prompt_tokens": 5162,
+      "completion_tokens": 2901,
+      "total_tokens": 8063,
+      "reasoning_tokens": 563,
+      "latency_s": 127.973,
+      "response_chars": 9594,
+      "has_text": true,
+      "native_tool_call_count": 0,
+      "usage": {
+       "prompt_tokens": 5162,
+       "completion_tokens": 2901,
+       "total_tokens": 8063,
+       "prompt_tokens_details": {
+        "cached_tokens": 0
+       },
+       "completion_tokens_details": {
+        "reasoning_tokens": 563
+       }
+      }
+     },
+     {
+      "role": "clean31",
+      "prompt_sha256": "dad5b798dcddd66f9366b9a071acf7b8d1f363c1d1e9513b9fcc1543ab985357",
+      "prompt_chars": 25713,
+      "requested_max_tokens": 16000,
+      "effective_max_tokens": "unknown",
+      "reasoning_effort": "low",
+      "temperature": 0,
+      "stop": null,
+      "http_status": 200,
+      "response_model": "local-model",
+      "finish_reason": "stop",
+      "stop_reason": null,
+      "prompt_tokens": 7763,
+      "completion_tokens": 91,
+      "total_tokens": 7854,
+      "reasoning_tokens": 12,
+      "latency_s": 24.762,
+      "response_chars": 269,
+      "has_text": true,
+      "native_tool_call_count": 0,
+      "usage": {
+       "prompt_tokens": 7763,
+       "completion_tokens": 91,
+       "total_tokens": 7854,
+       "prompt_tokens_details": {
+        "cached_tokens": 0
+       },
+       "completion_tokens_details": {
+        "reasoning_tokens": 12
+       }
+      }
+     }
+    ],
+    "adapter_config": {
+     "adapter": "openai-compatible",
+     "base_url": "http://127.0.0.1:8000/v1",
+     "requested_model": "local-model",
+     "requested_max_tokens": 16000,
+     "reasoning_effort": "low",
+     "temperature": 0,
+     "stop": null,
+     "native_tools_requested": false,
+     "response_format_requested": false,
+     "timeout_s": 600
+    },
+    "candidates": [
+     {
+      "candidate_id": "clean31:cluster:d2332072-f49b-4daf-8c00-8ed69b9b9229",
+      "observation_ids": [
+       "obs:observer-0-1",
+       "obs:observer-6-1",
+       "obs:observer-6-3"
+      ],
+      "decision": "dispatched",
+      "status": "dispatched"
+     },
+     {
+      "candidate_id": "clean31:cluster:4463854d-3fdb-4e5b-8167-1d92fea8279b",
+      "observation_ids": [
+       "obs:observer-0-2"
+      ],
+      "decision": "deferred",
+      "status": "open"
+     },
+     {
+      "candidate_id": "clean31:cluster:96556680-d47a-4015-85ef-d970a7d7298e",
+      "observation_ids": [
+       "obs:observer-0-3"
+      ],
+      "decision": "deferred",
+      "status": "open"
+     },
+     {
+      "candidate_id": "clean31:cluster:972ff551-f227-4046-b76b-64a2f3fde70c",
+      "observation_ids": [
+       "obs:observer-1-1",
+       "obs:observer-7-1"
+      ],
+      "decision": "dispatched",
+      "status": "dispatched"
+     },
+     {
+      "candidate_id": "clean31:cluster:833e5e0a-5dd8-493d-94d5-abad14e47236",
+      "observation_ids": [
+       "obs:observer-1-2",
+       "obs:observer-4-1"
+      ],
+      "decision": "dispatched",
+      "status": "dispatched"
+     },
+     {
+      "candidate_id": "clean31:cluster:805d3d86-3667-4ec3-9bae-f1330619a6ff",
+      "observation_ids": [
+       "obs:observer-1-3"
+      ],
+      "decision": "deferred",
+      "status": "open"
+     },
+     {
+      "candidate_id": "clean31:cluster:8b5af8af-b148-48e0-b4ca-732e2d962549",
+      "observation_ids": [
+       "obs:observer-1-4",
+       "obs:observer-4-2"
+      ],
+      "decision": "dispatched",
+      "status": "dispatched"
+     },
+     {
+      "candidate_id": "clean31:cluster:a7a0e90c-a6d7-4fb6-b00e-05fd10658152",
+      "observation_ids": [
+       "obs:observer-2-1"
+      ],
+      "decision": "dispatched",
+      "status": "dispatched"
+     },
+     {
+      "candidate_id": "clean31:cluster:ccc9d1d3-bf49-411e-bb6a-d7a1c810b7ab",
+      "observation_ids": [
+       "obs:observer-2-2"
+      ],
+      "decision": "deferred",
+      "status": "open"
+     },
+     {
+      "candidate_id": "clean31:cluster:3f4b22a9-4d58-4956-94f0-1ed945828a90",
+      "observation_ids": [
+       "obs:observer-2-3",
+       "obs:observer-5-3"
+      ],
+      "decision": "dispatched",
+      "status": "dispatched"
+     },
+     {
+      "candidate_id": "clean31:cluster:164b0275-9104-4f6d-bab1-44244af4d301",
+      "observation_ids": [
+       "obs:observer-2-4",
+       "obs:observer-5-2"
+      ],
+      "decision": "dispatched",
+      "status": "dispatched"
+     },
+     {
+      "candidate_id": "clean31:cluster:2f5d32f0-cbbe-4823-bd6e-cb46a7516cea",
+      "observation_ids": [
+       "obs:observer-3-1"
+      ],
+      "decision": "deferred",
+      "status": "open"
+     },
+     {
+      "candidate_id": "clean31:cluster:17817c76-06a0-42c3-9787-70b7fae9628b",
+      "observation_ids": [
+       "obs:observer-3-2",
+       "obs:observer-6-2"
+      ],
+      "decision": "deferred",
+      "status": "open"
+     },
+     {
+      "candidate_id": "clean31:cluster:664f4800-67cb-4a0e-a197-1cff996af7a1",
+      "observation_ids": [
+       "obs:observer-3-3"
+      ],
+      "decision": "dispatched",
+      "status": "dispatched"
+     },
+     {
+      "candidate_id": "clean31:cluster:50360db3-0e5f-4dff-9aa6-9376d13a4148",
+      "observation_ids": [
+       "obs:observer-3-4"
+      ],
+      "decision": "deferred",
+      "status": "open"
+     },
+     {
+      "candidate_id": "clean31:cluster:64fe061e-bbf0-4dca-bdd9-3e3901713903",
+      "observation_ids": [
+       "obs:observer-4-3"
+      ],
+      "decision": "deferred",
+      "status": "open"
+     },
+     {
+      "candidate_id": "clean31:cluster:3c864aa4-7e2f-4033-a5fe-fa1b72d926a3",
+      "observation_ids": [
+       "obs:observer-4-4"
+      ],
+      "decision": "deferred",
+      "status": "open"
+     },
+     {
+      "candidate_id": "clean31:cluster:d3a6d987-38e0-44e2-9355-2cd6dd0a8b27",
+      "observation_ids": [
+       "obs:observer-5-1"
+      ],
+      "decision": "deferred",
+      "status": "open"
+     },
+     {
+      "candidate_id": "clean31:cluster:57b58105-9dfd-4bb0-bd01-ff346bc7e5b5",
+      "observation_ids": [
+       "obs:observer-5-4"
+      ],
+      "decision": "deferred",
+      "status": "open"
+     },
+     {
+      "candidate_id": "clean31:cluster:dbe48dd9-e29d-49d1-8802-161c79530ea6",
+      "observation_ids": [
+       "obs:observer-6-4"
+      ],
+      "decision": "dispatched",
+      "status": "dispatched"
+     },
+     {
+      "candidate_id": "clean31:cluster:5e02a1c4-cccb-44a4-ba70-986f6663f203",
+      "observation_ids": [
+       "obs:observer-7-2"
+      ],
+      "decision": "deferred",
+      "status": "open"
+     },
+     {
+      "candidate_id": "clean31:cluster:fd9c1532-2a75-4b4c-b2bb-54d27ebbbdee",
+      "observation_ids": [
+       "obs:observer-7-3"
+      ],
+      "decision": "deferred",
+      "status": "open"
+     },
+     {
+      "candidate_id": "clean31:cluster:9dca9e9b-25f1-4cd6-9bb7-d5d6f9898959",
+      "observation_ids": [
+       "obs:observer-7-4"
+      ],
+      "decision": "dispatched",
+      "status": "dispatched"
+     }
+    ]
+   },
+   "clean31-r2": {
+    "scoring": {
+     "candidates_recognized": 23,
+     "distinct_gold_recognized": 23,
+     "misses": 0,
+     "missed_gold_indices": [],
+     "duplicate_candidates": 0,
+     "false_splits": 0,
+     "false_merges": 0,
+     "competing_collapsed": 0,
+     "verdicts": {
+      "verified": 23
+     },
+     "decisions": {
+      "dispatched": 10,
+      "deferred": 13
+     },
+     "distinct_gold_dispatched": 10,
+     "dispatched_gold_indices": [
+      0,
+      2,
+      3,
+      5,
+      6,
+      8,
+      9,
+      10,
+      14,
+      20
+     ],
+     "consolidation_tokens": 15407,
+     "model_calls": 2,
+     "elapsed_s": 127.181,
+     "tokens_per_recognized_issue": 669.9,
+     "tokens_per_useful_dispatch": 1540.7
+    },
+    "model_calls": 2,
+    "tool_call_counts": {
+     "submit_decisions": 1
+    },
+    "outstanding_final": {
+     "unclustered": 0,
+     "awaiting_judgment": 0,
+     "reserved_dispatch": 0
+    },
+    "workflow_created_count": 10,
+    "passes": [
+     {
+      "pass": 0,
+      "paused": null,
+      "model_calls": 2,
+      "pending_counts": {
+       "unclustered": 0,
+       "awaiting_judgment": 0,
+       "reserved_dispatch": 0
+      },
+      "scoped_outstanding": {
+       "remaining_observation_ids": [],
+       "awaiting_cluster_ids": [],
+       "reserved_cluster_ids": []
+      },
+      "diagnostics": [
+       {
+        "run_id": "frozen31:clean31-r2",
+        "pass": 0,
+        "turn": 1,
+        "prompt_sha256": "7299e41bc94d8e4a38ecd0bee32a674da65f5d7d6315e9b47066da3821377496",
+        "prompt_chars": 20122,
+        "requested_max_tokens": 16000,
+        "effective_max_tokens": "unknown",
+        "outstanding_before": {
+         "unclustered": 31,
+         "awaiting_judgment": 0,
+         "reserved_dispatch": 0
+        },
+        "history_omitted_records": 0,
+        "retry": false,
+        "role": "clean31-r2",
+        "reasoning_effort": "low",
+        "temperature": 0,
+        "stop": null,
+        "http_status": 200,
+        "response_model": "local-model",
+        "finish_reason": "stop",
+        "stop_reason": null,
+        "prompt_tokens": 5162,
+        "completion_tokens": 2654,
+        "total_tokens": 7816,
+        "reasoning_tokens": 508,
+        "latency_s": 103.101,
+        "response_chars": 8697,
+        "has_text": true,
+        "native_tool_call_count": 0,
+        "usage": {
+         "prompt_tokens": 5162,
+         "completion_tokens": 2654,
+         "total_tokens": 7816,
+         "prompt_tokens_details": {
+          "cached_tokens": 5161
+         },
+         "completion_tokens_details": {
+          "reasoning_tokens": 508
+         }
+        },
+        "parse_outcome": "accepted",
+        "tool": "submit_decisions",
+        "operation_count": 23,
+        "validation_outcome": "accepted",
+        "outstanding_after": {
+         "unclustered": 0,
+         "awaiting_judgment": 0,
+         "reserved_dispatch": 0
+        }
+       },
+       {
+        "run_id": "frozen31:clean31-r2",
+        "pass": 0,
+        "turn": 2,
+        "prompt_sha256": "9e760c8ab8976c07a31e7e0c8e8c26afa7fb8e3432183bf1780c9f966cd4c102",
+        "prompt_chars": 24805,
+        "requested_max_tokens": 16000,
+        "effective_max_tokens": "unknown",
+        "outstanding_before": {
+         "unclustered": 0,
+         "awaiting_judgment": 0,
+         "reserved_dispatch": 0
+        },
+        "history_omitted_records": 0,
+        "retry": false,
+        "role": "clean31-r2",
+        "reasoning_effort": "low",
+        "temperature": 0,
+        "stop": null,
+        "http_status": 200,
+        "response_model": "local-model",
+        "finish_reason": "stop",
+        "stop_reason": null,
+        "prompt_tokens": 7509,
+        "completion_tokens": 82,
+        "total_tokens": 7591,
+        "reasoning_tokens": 9,
+        "latency_s": 24.08,
+        "response_chars": 281,
+        "has_text": true,
+        "native_tool_call_count": 0,
+        "usage": {
+         "prompt_tokens": 7509,
+         "completion_tokens": 82,
+         "total_tokens": 7591,
+         "prompt_tokens_details": {
+          "cached_tokens": 0
+         },
+         "completion_tokens_details": {
+          "reasoning_tokens": 9
+         }
+        },
+        "parse_outcome": "accepted",
+        "tool": "finish",
+        "operation_count": 1,
+        "validation_outcome": "accepted",
+        "outstanding_after": {
+         "unclustered": 0,
+         "awaiting_judgment": 0,
+         "reserved_dispatch": 0
+        }
+       }
+      ],
+      "prepared_context": {
+       "counts": {
+        "observations_by_status": {
+         "active": 31
+        },
+        "unclustered_active": 31,
+        "clusters_by_status": {},
+        "clusters_by_workflow_state": {},
+        "work_by_status": {},
+        "active_clusters": 0,
+        "outstanding": {
+         "unclustered": 31,
+         "awaiting_judgment": 0,
+         "reserved_dispatch": 0
+        }
+       },
+       "selected_observation_count": 31,
+       "total_unclustered": 31,
+       "observations_complete": true,
+       "awaiting_judgment": [],
+       "reserved_dispatch_cluster_ids": [],
+       "cluster_history": {
+        "state": "empty",
+        "total": 0,
+        "returned": 0,
+        "next_cursor": null,
+        "complete": true,
+        "summaries": [],
+        "prior_outcomes": {},
+        "prior_outcomes_complete": true
+       },
+       "budgets": {
+        "max_model_calls": 30,
+        "max_tool_calls": 30,
+        "approx_token_budget": 400000,
+        "output_token_limit_per_response": 16000,
+        "summary_context_limit": 32
+       }
+      },
+      "unresolved": []
+     }
+    ],
+    "usage": {
+     "calls": 2,
+     "prompt_tokens": 12671,
+     "completion_tokens": 2736,
+     "total_tokens": 15407,
+     "elapsed_s": 127.181,
+     "finish_reasons": [
+      "stop",
+      "stop"
+     ],
+     "max_tokens_per_call": 16000,
+     "retries": 0
+    },
+    "per_turn_diagnostics": [
+     {
+      "role": "clean31-r2",
+      "prompt_sha256": "7299e41bc94d8e4a38ecd0bee32a674da65f5d7d6315e9b47066da3821377496",
+      "prompt_chars": 20122,
+      "requested_max_tokens": 16000,
+      "effective_max_tokens": "unknown",
+      "reasoning_effort": "low",
+      "temperature": 0,
+      "stop": null,
+      "http_status": 200,
+      "response_model": "local-model",
+      "finish_reason": "stop",
+      "stop_reason": null,
+      "prompt_tokens": 5162,
+      "completion_tokens": 2654,
+      "total_tokens": 7816,
+      "reasoning_tokens": 508,
+      "latency_s": 103.101,
+      "response_chars": 8697,
+      "has_text": true,
+      "native_tool_call_count": 0,
+      "usage": {
+       "prompt_tokens": 5162,
+       "completion_tokens": 2654,
+       "total_tokens": 7816,
+       "prompt_tokens_details": {
+        "cached_tokens": 5161
+       },
+       "completion_tokens_details": {
+        "reasoning_tokens": 508
+       }
+      }
+     },
+     {
+      "role": "clean31-r2",
+      "prompt_sha256": "9e760c8ab8976c07a31e7e0c8e8c26afa7fb8e3432183bf1780c9f966cd4c102",
+      "prompt_chars": 24805,
+      "requested_max_tokens": 16000,
+      "effective_max_tokens": "unknown",
+      "reasoning_effort": "low",
+      "temperature": 0,
+      "stop": null,
+      "http_status": 200,
+      "response_model": "local-model",
+      "finish_reason": "stop",
+      "stop_reason": null,
+      "prompt_tokens": 7509,
+      "completion_tokens": 82,
+      "total_tokens": 7591,
+      "reasoning_tokens": 9,
+      "latency_s": 24.08,
+      "response_chars": 281,
+      "has_text": true,
+      "native_tool_call_count": 0,
+      "usage": {
+       "prompt_tokens": 7509,
+       "completion_tokens": 82,
+       "total_tokens": 7591,
+       "prompt_tokens_details": {
+        "cached_tokens": 0
+       },
+       "completion_tokens_details": {
+        "reasoning_tokens": 9
+       }
+      }
+     }
+    ],
+    "adapter_config": {
+     "adapter": "openai-compatible",
+     "base_url": "http://127.0.0.1:8000/v1",
+     "requested_model": "local-model",
+     "requested_max_tokens": 16000,
+     "reasoning_effort": "low",
+     "temperature": 0,
+     "stop": null,
+     "native_tools_requested": false,
+     "response_format_requested": false,
+     "timeout_s": 600
+    },
+    "candidates": [
+     {
+      "candidate_id": "clean31-r2:cluster:0c358530-fe20-42a1-8698-b08801b47b6a",
+      "observation_ids": [
+       "obs:observer-0-1",
+       "obs:observer-6-1",
+       "obs:observer-6-3"
+      ],
+      "decision": "dispatched",
+      "status": "dispatched"
+     },
+     {
+      "candidate_id": "clean31-r2:cluster:268eacbf-fb77-462e-94e3-3f785fff4269",
+      "observation_ids": [
+       "obs:observer-0-2"
+      ],
+      "decision": "deferred",
+      "status": "open"
+     },
+     {
+      "candidate_id": "clean31-r2:cluster:cb2aced6-9ce7-4a21-9909-4de58cfc6447",
+      "observation_ids": [
+       "obs:observer-0-3"
+      ],
+      "decision": "deferred",
+      "status": "open"
+     },
+     {
+      "candidate_id": "clean31-r2:cluster:23622c46-ac2a-40c6-8d82-484660700a1d",
+      "observation_ids": [
+       "obs:observer-1-1",
+       "obs:observer-7-1"
+      ],
+      "decision": "dispatched",
+      "status": "dispatched"
+     },
+     {
+      "candidate_id": "clean31-r2:cluster:4a300032-901d-40d4-8bbf-537066f31c15",
+      "observation_ids": [
+       "obs:observer-1-2",
+       "obs:observer-4-1"
+      ],
+      "decision": "dispatched",
+      "status": "dispatched"
+     },
+     {
+      "candidate_id": "clean31-r2:cluster:5ddea9cf-4c28-44cd-a164-26c5c7a04072",
+      "observation_ids": [
+       "obs:observer-1-3"
+      ],
+      "decision": "deferred",
+      "status": "open"
+     },
+     {
+      "candidate_id": "clean31-r2:cluster:29a16f81-d309-4037-9f37-db5241ac584a",
+      "observation_ids": [
+       "obs:observer-1-4",
+       "obs:observer-4-2"
+      ],
+      "decision": "dispatched",
+      "status": "dispatched"
+     },
+     {
+      "candidate_id": "clean31-r2:cluster:239c737d-8fb0-4ebd-9d51-b0f15d3d2784",
+      "observation_ids": [
+       "obs:observer-2-1"
+      ],
+      "decision": "dispatched",
+      "status": "dispatched"
+     },
+     {
+      "candidate_id": "clean31-r2:cluster:11f8ed73-729d-4789-9629-9de76f399b2f",
+      "observation_ids": [
+       "obs:observer-2-2"
+      ],
+      "decision": "deferred",
+      "status": "open"
+     },
+     {
+      "candidate_id": "clean31-r2:cluster:6f748db1-c878-4630-8b60-e857c6943c27",
+      "observation_ids": [
+       "obs:observer-2-3",
+       "obs:observer-5-3"
+      ],
+      "decision": "dispatched",
+      "status": "dispatched"
+     },
+     {
+      "candidate_id": "clean31-r2:cluster:dee4d75b-8664-4f17-824c-d962f21be1a3",
+      "observation_ids": [
+       "obs:observer-2-4",
+       "obs:observer-5-2"
+      ],
+      "decision": "dispatched",
+      "status": "dispatched"
+     },
+     {
+      "candidate_id": "clean31-r2:cluster:933e0bcb-bb62-4bbe-b715-8b3166ee22ca",
+      "observation_ids": [
+       "obs:observer-3-1"
+      ],
+      "decision": "dispatched",
+      "status": "dispatched"
+     },
+     {
+      "candidate_id": "clean31-r2:cluster:58a43409-40c1-4e5d-b247-7d9f3c46e68e",
+      "observation_ids": [
+       "obs:observer-3-2",
+       "obs:observer-6-2"
+      ],
+      "decision": "deferred",
+      "status": "open"
+     },
+     {
+      "candidate_id": "clean31-r2:cluster:a6c4ccaf-b8a1-4ba9-a699-518ce017d9df",
+      "observation_ids": [
+       "obs:observer-3-3"
+      ],
+      "decision": "deferred",
+      "status": "open"
+     },
+     {
+      "candidate_id": "clean31-r2:cluster:3e15845e-e206-40b1-a447-8c3f82fb8b25",
+      "observation_ids": [
+       "obs:observer-3-4"
+      ],
+      "decision": "deferred",
+      "status": "open"
+     },
+     {
+      "candidate_id": "clean31-r2:cluster:7e5d099a-d4fb-4a37-8d3d-dcf0b44a6ef1",
+      "observation_ids": [
+       "obs:observer-4-3"
+      ],
+      "decision": "deferred",
+      "status": "open"
+     },
+     {
+      "candidate_id": "clean31-r2:cluster:9486a4be-08b6-4e37-9860-2615ff227614",
+      "observation_ids": [
+       "obs:observer-4-4"
+      ],
+      "decision": "deferred",
+      "status": "open"
+     },
+     {
+      "candidate_id": "clean31-r2:cluster:bd6f6c08-e081-48be-9b92-32076cf7b6ff",
+      "observation_ids": [
+       "obs:observer-5-1"
+      ],
+      "decision": "deferred",
+      "status": "open"
+     },
+     {
+      "candidate_id": "clean31-r2:cluster:b53facf7-97ee-4399-bbc6-94182acf9210",
+      "observation_ids": [
+       "obs:observer-5-4"
+      ],
+      "decision": "deferred",
+      "status": "open"
+     },
+     {
+      "candidate_id": "clean31-r2:cluster:c24c0708-22bd-40d3-b648-a59a42586ecb",
+      "observation_ids": [
+       "obs:observer-6-4"
+      ],
+      "decision": "dispatched",
+      "status": "dispatched"
+     },
+     {
+      "candidate_id": "clean31-r2:cluster:914db4c3-8e62-42c3-8483-5bf721beb944",
+      "observation_ids": [
+       "obs:observer-7-2"
+      ],
+      "decision": "deferred",
+      "status": "open"
+     },
+     {
+      "candidate_id": "clean31-r2:cluster:3d28bde7-8d58-4b52-a443-d15f65de697a",
+      "observation_ids": [
+       "obs:observer-7-3"
+      ],
+      "decision": "deferred",
+      "status": "open"
+     },
+     {
+      "candidate_id": "clean31-r2:cluster:59dfdd9a-d6bb-45b8-be5c-3e2f00593a65",
+      "observation_ids": [
+       "obs:observer-7-4"
+      ],
+      "decision": "dispatched",
+      "status": "dispatched"
+     }
+    ]
+   },
+   "clean31-r3": {
+    "scoring": {
+     "candidates_recognized": 23,
+     "distinct_gold_recognized": 23,
+     "misses": 0,
+     "missed_gold_indices": [],
+     "duplicate_candidates": 0,
+     "false_splits": 0,
+     "false_merges": 0,
+     "competing_collapsed": 0,
+     "verdicts": {
+      "verified": 23
+     },
+     "decisions": {
+      "dispatched": 10,
+      "deferred": 13
+     },
+     "distinct_gold_dispatched": 10,
+     "dispatched_gold_indices": [
+      0,
+      2,
+      3,
+      5,
+      6,
+      8,
+      9,
+      10,
+      14,
+      20
+     ],
+     "consolidation_tokens": 15415,
+     "model_calls": 2,
+     "elapsed_s": 128.059,
+     "tokens_per_recognized_issue": 670.2,
+     "tokens_per_useful_dispatch": 1541.5
+    },
+    "model_calls": 2,
+    "tool_call_counts": {
+     "submit_decisions": 1
+    },
+    "outstanding_final": {
+     "unclustered": 0,
+     "awaiting_judgment": 0,
+     "reserved_dispatch": 0
+    },
+    "workflow_created_count": 10,
+    "passes": [
+     {
+      "pass": 0,
+      "paused": null,
+      "model_calls": 2,
+      "pending_counts": {
+       "unclustered": 0,
+       "awaiting_judgment": 0,
+       "reserved_dispatch": 0
+      },
+      "scoped_outstanding": {
+       "remaining_observation_ids": [],
+       "awaiting_cluster_ids": [],
+       "reserved_cluster_ids": []
+      },
+      "diagnostics": [
+       {
+        "run_id": "frozen31:clean31-r3",
+        "pass": 0,
+        "turn": 1,
+        "prompt_sha256": "7299e41bc94d8e4a38ecd0bee32a674da65f5d7d6315e9b47066da3821377496",
+        "prompt_chars": 20122,
+        "requested_max_tokens": 16000,
+        "effective_max_tokens": "unknown",
+        "outstanding_before": {
+         "unclustered": 31,
+         "awaiting_judgment": 0,
+         "reserved_dispatch": 0
+        },
+        "history_omitted_records": 0,
+        "retry": false,
+        "role": "clean31-r3",
+        "reasoning_effort": "low",
+        "temperature": 0,
+        "stop": null,
+        "http_status": 200,
+        "response_model": "local-model",
+        "finish_reason": "stop",
+        "stop_reason": null,
+        "prompt_tokens": 5162,
+        "completion_tokens": 2654,
+        "total_tokens": 7816,
+        "reasoning_tokens": 508,
+        "latency_s": 104.137,
+        "response_chars": 8697,
+        "has_text": true,
+        "native_tool_call_count": 0,
+        "usage": {
+         "prompt_tokens": 5162,
+         "completion_tokens": 2654,
+         "total_tokens": 7816,
+         "prompt_tokens_details": {
+          "cached_tokens": 5161
+         },
+         "completion_tokens_details": {
+          "reasoning_tokens": 508
+         }
+        },
+        "parse_outcome": "accepted",
+        "tool": "submit_decisions",
+        "operation_count": 23,
+        "validation_outcome": "accepted",
+        "outstanding_after": {
+         "unclustered": 0,
+         "awaiting_judgment": 0,
+         "reserved_dispatch": 0
+        }
+       },
+       {
+        "run_id": "frozen31:clean31-r3",
+        "pass": 0,
+        "turn": 2,
+        "prompt_sha256": "4e0bf22ce3d717849de5b0fea97d147d6831419e26c36da59fac8a7f6bb52e46",
+        "prompt_chars": 24805,
+        "requested_max_tokens": 16000,
+        "effective_max_tokens": "unknown",
+        "outstanding_before": {
+         "unclustered": 0,
+         "awaiting_judgment": 0,
+         "reserved_dispatch": 0
+        },
+        "history_omitted_records": 0,
+        "retry": false,
+        "role": "clean31-r3",
+        "reasoning_effort": "low",
+        "temperature": 0,
+        "stop": null,
+        "http_status": 200,
+        "response_model": "local-model",
+        "finish_reason": "stop",
+        "stop_reason": null,
+        "prompt_tokens": 7518,
+        "completion_tokens": 81,
+        "total_tokens": 7599,
+        "reasoning_tokens": 9,
+        "latency_s": 23.922,
+        "response_chars": 258,
+        "has_text": true,
+        "native_tool_call_count": 0,
+        "usage": {
+         "prompt_tokens": 7518,
+         "completion_tokens": 81,
+         "total_tokens": 7599,
+         "prompt_tokens_details": {
+          "cached_tokens": 0
+         },
+         "completion_tokens_details": {
+          "reasoning_tokens": 9
+         }
+        },
+        "parse_outcome": "accepted",
+        "tool": "finish",
+        "operation_count": 1,
+        "validation_outcome": "accepted",
+        "outstanding_after": {
+         "unclustered": 0,
+         "awaiting_judgment": 0,
+         "reserved_dispatch": 0
+        }
+       }
+      ],
+      "prepared_context": {
+       "counts": {
+        "observations_by_status": {
+         "active": 31
+        },
+        "unclustered_active": 31,
+        "clusters_by_status": {},
+        "clusters_by_workflow_state": {},
+        "work_by_status": {},
+        "active_clusters": 0,
+        "outstanding": {
+         "unclustered": 31,
+         "awaiting_judgment": 0,
+         "reserved_dispatch": 0
+        }
+       },
+       "selected_observation_count": 31,
+       "total_unclustered": 31,
+       "observations_complete": true,
+       "awaiting_judgment": [],
+       "reserved_dispatch_cluster_ids": [],
+       "cluster_history": {
+        "state": "empty",
+        "total": 0,
+        "returned": 0,
+        "next_cursor": null,
+        "complete": true,
+        "summaries": [],
+        "prior_outcomes": {},
+        "prior_outcomes_complete": true
+       },
+       "budgets": {
+        "max_model_calls": 30,
+        "max_tool_calls": 30,
+        "approx_token_budget": 400000,
+        "output_token_limit_per_response": 16000,
+        "summary_context_limit": 32
+       }
+      },
+      "unresolved": []
+     }
+    ],
+    "usage": {
+     "calls": 2,
+     "prompt_tokens": 12680,
+     "completion_tokens": 2735,
+     "total_tokens": 15415,
+     "elapsed_s": 128.059,
+     "finish_reasons": [
+      "stop",
+      "stop"
+     ],
+     "max_tokens_per_call": 16000,
+     "retries": 0
+    },
+    "per_turn_diagnostics": [
+     {
+      "role": "clean31-r3",
+      "prompt_sha256": "7299e41bc94d8e4a38ecd0bee32a674da65f5d7d6315e9b47066da3821377496",
+      "prompt_chars": 20122,
+      "requested_max_tokens": 16000,
+      "effective_max_tokens": "unknown",
+      "reasoning_effort": "low",
+      "temperature": 0,
+      "stop": null,
+      "http_status": 200,
+      "response_model": "local-model",
+      "finish_reason": "stop",
+      "stop_reason": null,
+      "prompt_tokens": 5162,
+      "completion_tokens": 2654,
+      "total_tokens": 7816,
+      "reasoning_tokens": 508,
+      "latency_s": 104.137,
+      "response_chars": 8697,
+      "has_text": true,
+      "native_tool_call_count": 0,
+      "usage": {
+       "prompt_tokens": 5162,
+       "completion_tokens": 2654,
+       "total_tokens": 7816,
+       "prompt_tokens_details": {
+        "cached_tokens": 5161
+       },
+       "completion_tokens_details": {
+        "reasoning_tokens": 508
+       }
+      }
+     },
+     {
+      "role": "clean31-r3",
+      "prompt_sha256": "4e0bf22ce3d717849de5b0fea97d147d6831419e26c36da59fac8a7f6bb52e46",
+      "prompt_chars": 24805,
+      "requested_max_tokens": 16000,
+      "effective_max_tokens": "unknown",
+      "reasoning_effort": "low",
+      "temperature": 0,
+      "stop": null,
+      "http_status": 200,
+      "response_model": "local-model",
+      "finish_reason": "stop",
+      "stop_reason": null,
+      "prompt_tokens": 7518,
+      "completion_tokens": 81,
+      "total_tokens": 7599,
+      "reasoning_tokens": 9,
+      "latency_s": 23.922,
+      "response_chars": 258,
+      "has_text": true,
+      "native_tool_call_count": 0,
+      "usage": {
+       "prompt_tokens": 7518,
+       "completion_tokens": 81,
+       "total_tokens": 7599,
+       "prompt_tokens_details": {
+        "cached_tokens": 0
+       },
+       "completion_tokens_details": {
+        "reasoning_tokens": 9
+       }
+      }
+     }
+    ],
+    "adapter_config": {
+     "adapter": "openai-compatible",
+     "base_url": "http://127.0.0.1:8000/v1",
+     "requested_model": "local-model",
+     "requested_max_tokens": 16000,
+     "reasoning_effort": "low",
+     "temperature": 0,
+     "stop": null,
+     "native_tools_requested": false,
+     "response_format_requested": false,
+     "timeout_s": 600
+    },
+    "candidates": [
+     {
+      "candidate_id": "clean31-r3:cluster:4279c9b0-f124-4110-9447-cac6c69000d5",
+      "observation_ids": [
+       "obs:observer-0-1",
+       "obs:observer-6-1",
+       "obs:observer-6-3"
+      ],
+      "decision": "dispatched",
+      "status": "dispatched"
+     },
+     {
+      "candidate_id": "clean31-r3:cluster:0d8e064d-4b88-447e-adf5-b567f291b3ff",
+      "observation_ids": [
+       "obs:observer-0-2"
+      ],
+      "decision": "deferred",
+      "status": "open"
+     },
+     {
+      "candidate_id": "clean31-r3:cluster:acfed14e-2a54-4cb2-82af-d81c879f3ffd",
+      "observation_ids": [
+       "obs:observer-0-3"
+      ],
+      "decision": "deferred",
+      "status": "open"
+     },
+     {
+      "candidate_id": "clean31-r3:cluster:322be490-32b1-4d29-b027-8db8453fc1fa",
+      "observation_ids": [
+       "obs:observer-1-1",
+       "obs:observer-7-1"
+      ],
+      "decision": "dispatched",
+      "status": "dispatched"
+     },
+     {
+      "candidate_id": "clean31-r3:cluster:90bffcf1-4372-44eb-bbae-503e20f41ec7",
+      "observation_ids": [
+       "obs:observer-1-2",
+       "obs:observer-4-1"
+      ],
+      "decision": "dispatched",
+      "status": "dispatched"
+     },
+     {
+      "candidate_id": "clean31-r3:cluster:acf31989-4679-45d5-a3f7-e2ec508d1978",
+      "observation_ids": [
+       "obs:observer-1-3"
+      ],
+      "decision": "deferred",
+      "status": "open"
+     },
+     {
+      "candidate_id": "clean31-r3:cluster:fedd0ba2-965e-4f28-9427-6a44ab14c1e3",
+      "observation_ids": [
+       "obs:observer-1-4",
+       "obs:observer-4-2"
+      ],
+      "decision": "dispatched",
+      "status": "dispatched"
+     },
+     {
+      "candidate_id": "clean31-r3:cluster:ee4b3939-431a-4141-b377-a484392aeae9",
+      "observation_ids": [
+       "obs:observer-2-1"
+      ],
+      "decision": "dispatched",
+      "status": "dispatched"
+     },
+     {
+      "candidate_id": "clean31-r3:cluster:6273090e-0e85-4631-807f-18cdcc93d4ba",
+      "observation_ids": [
+       "obs:observer-2-2"
+      ],
+      "decision": "deferred",
+      "status": "open"
+     },
+     {
+      "candidate_id": "clean31-r3:cluster:42a17645-906a-4843-b17e-6aab24ababac",
+      "observation_ids": [
+       "obs:observer-2-3",
+       "obs:observer-5-3"
+      ],
+      "decision": "dispatched",
+      "status": "dispatched"
+     },
+     {
+      "candidate_id": "clean31-r3:cluster:24d7f2eb-01ea-4aef-88ca-8f6d6915f9e7",
+      "observation_ids": [
+       "obs:observer-2-4",
+       "obs:observer-5-2"
+      ],
+      "decision": "dispatched",
+      "status": "dispatched"
+     },
+     {
+      "candidate_id": "clean31-r3:cluster:2b00ffc8-1099-4234-b429-56749f303db1",
+      "observation_ids": [
+       "obs:observer-3-1"
+      ],
+      "decision": "dispatched",
+      "status": "dispatched"
+     },
+     {
+      "candidate_id": "clean31-r3:cluster:be15a701-5a36-4e90-b488-25012c73b17c",
+      "observation_ids": [
+       "obs:observer-3-2",
+       "obs:observer-6-2"
+      ],
+      "decision": "deferred",
+      "status": "open"
+     },
+     {
+      "candidate_id": "clean31-r3:cluster:20b28020-4db2-4c52-87cd-0c05afa422e1",
+      "observation_ids": [
+       "obs:observer-3-3"
+      ],
+      "decision": "deferred",
+      "status": "open"
+     },
+     {
+      "candidate_id": "clean31-r3:cluster:9c22f190-e125-4950-8c5d-dd3178afa602",
+      "observation_ids": [
+       "obs:observer-3-4"
+      ],
+      "decision": "deferred",
+      "status": "open"
+     },
+     {
+      "candidate_id": "clean31-r3:cluster:3d6de1c5-c026-470c-8039-74ff05bf4888",
+      "observation_ids": [
+       "obs:observer-4-3"
+      ],
+      "decision": "deferred",
+      "status": "open"
+     },
+     {
+      "candidate_id": "clean31-r3:cluster:4ae9575e-e221-4678-90d6-56faf2eaa8d9",
+      "observation_ids": [
+       "obs:observer-4-4"
+      ],
+      "decision": "deferred",
+      "status": "open"
+     },
+     {
+      "candidate_id": "clean31-r3:cluster:ef8170ed-364e-43c1-b67f-5daf31a1c3c3",
+      "observation_ids": [
+       "obs:observer-5-1"
+      ],
+      "decision": "deferred",
+      "status": "open"
+     },
+     {
+      "candidate_id": "clean31-r3:cluster:e62da7ca-1dcd-44b5-b4ec-597947f0a57e",
+      "observation_ids": [
+       "obs:observer-5-4"
+      ],
+      "decision": "deferred",
+      "status": "open"
+     },
+     {
+      "candidate_id": "clean31-r3:cluster:4ec5a165-abc5-4e69-a9d9-2cd57292cb30",
+      "observation_ids": [
+       "obs:observer-6-4"
+      ],
+      "decision": "dispatched",
+      "status": "dispatched"
+     },
+     {
+      "candidate_id": "clean31-r3:cluster:ca9a082e-3475-4d8d-88d6-1d8d515e169e",
+      "observation_ids": [
+       "obs:observer-7-2"
+      ],
+      "decision": "deferred",
+      "status": "open"
+     },
+     {
+      "candidate_id": "clean31-r3:cluster:93a3d292-3a88-4a12-81ee-ea5abf17c309",
+      "observation_ids": [
+       "obs:observer-7-3"
+      ],
+      "decision": "deferred",
+      "status": "open"
+     },
+     {
+      "candidate_id": "clean31-r3:cluster:df1c1493-c823-4ee2-857b-2d017b7efe6c",
+      "observation_ids": [
+       "obs:observer-7-4"
+      ],
+      "decision": "dispatched",
+      "status": "dispatched"
+     }
+    ]
+   }
+  },
+  "blind_reviewer_usage": {
+   "calls": 3,
+   "prompt_tokens": 9262,
+   "completion_tokens": 2906,
+   "total_tokens": 12168,
+   "elapsed_s": 91.369,
+   "finish_reasons": [
+    "stop",
+    "stop",
+    "stop"
+   ],
+   "max_tokens_per_call": 4000,
+   "retries": 0
+  },
+  "comparison_to_prior_batch31": {
+   "prior_calls": 83,
+   "prior_tokens": 296277,
+   "prior_recognized": "23/23",
+   "prior_dispatched": 21,
+   "clean_calls_each": 2,
+   "clean_tokens_range": [
+    15407,
+    15917
+   ],
+   "clean_recognized_each": "23/23",
+   "clean_dispatched_each": 10,
+   "clean_deferred_each": 13,
+   "note": "Recognition and completion economics improved dramatically; dispatch prioritization became more conservative and is not a usefulness score."
+  }
+ },
+ "small_workload": {
+  "scripted": {
+   "label": "scripted executor evidence, no inference",
+   "agentic_eval": "all checks pass; small 2 model calls, large 10 model calls",
+   "demo": "4 model calls across passes; legacy-status and KDTree dispatched, keep/cosmetic/linked deferred"
+  },
+  "local_model": {
+   "label": "local-model inference",
+   "agentic_eval_all_checks_pass": true,
+   "fixtures": [
+    {
+     "fixture": "small",
+     "checks": {
+      "paraphrases_grouped": true,
+      "zero_semantic_searches": true,
+      "summaries_in_prepared_context": true,
+      "dispatched": true
+     },
+     "model_calls": 3,
+     "tool_calls": [
+      "inspect_cluster",
+      "submit_decisions"
+     ],
+     "approx_tokens": 6867,
+     "diagnostics": [
+      {
+       "run_id": "run:ca7cea5c-4915-4b21-abc3-ae6e943d864d",
+       "pass": 0,
+       "turn": 1,
+       "prompt_sha256": "d006d1caf56760ae2a25a20a9752d0a4f84b3ca708c5bcfa49078b7bacd14a19",
+       "prompt_chars": 6767,
+       "requested_max_tokens": 8000,
+       "effective_max_tokens": "unknown",
+       "outstanding_before": {
+        "unclustered": 2,
+        "awaiting_judgment": 0,
+        "reserved_dispatch": 0
+       },
+       "history_omitted_records": 0,
+       "retry": false,
+       "role": "consolidator",
+       "reasoning_effort": "low",
+       "temperature": 0,
+       "stop": null,
+       "http_status": 200,
+       "response_model": "local-model",
+       "finish_reason": "stop",
+       "stop_reason": null,
+       "prompt_tokens": 1736,
+       "completion_tokens": 177,
+       "total_tokens": 1913,
+       "reasoning_tokens": 94,
+       "latency_s": 11.766,
+       "response_chars": 332,
+       "has_text": true,
+       "native_tool_call_count": 0,
+       "usage": {
+        "prompt_tokens": 1736,
+        "completion_tokens": 177,
+        "total_tokens": 1913,
+        "prompt_tokens_details": {
+         "cached_tokens": 0
+        },
+        "completion_tokens_details": {
+         "reasoning_tokens": 94
+        }
+       },
+       "parse_outcome": "accepted",
+       "tool": "inspect_cluster",
+       "operation_count": 1,
+       "validation_outcome": "accepted",
+       "outstanding_after": {
+        "unclustered": 2,
+        "awaiting_judgment": 0,
+        "reserved_dispatch": 0
+       }
+      },
+      {
+       "run_id": "run:ca7cea5c-4915-4b21-abc3-ae6e943d864d",
+       "pass": 0,
+       "turn": 2,
+       "prompt_sha256": "bce88fac71f5df6d7d27b2e2828415adb8098227d599cf3822f3be49d67e81b2",
+       "prompt_chars": 9187,
+       "requested_max_tokens": 8000,
+       "effective_max_tokens": "unknown",
+       "outstanding_before": {
+        "unclustered": 2,
+        "awaiting_judgment": 0,
+        "reserved_dispatch": 0
+       },
+       "history_omitted_records": 0,
+       "retry": false,
+       "role": "consolidator",
+       "reasoning_effort": "low",
+       "temperature": 0,
+       "stop": null,
+       "http_status": 200,
+       "response_model": "local-model",
+       "finish_reason": "stop",
+       "stop_reason": null,
+       "prompt_tokens": 2496,
+       "completion_tokens": 289,
+       "total_tokens": 2785,
+       "reasoning_tokens": 89,
+       "latency_s": 14.052,
+       "response_chars": 792,
+       "has_text": true,
+       "native_tool_call_count": 0,
+       "usage": {
+        "prompt_tokens": 2496,
+        "completion_tokens": 289,
+        "total_tokens": 2785,
+        "prompt_tokens_details": {
+         "cached_tokens": 1677
+        },
+        "completion_tokens_details": {
+         "reasoning_tokens": 89
+        }
+       },
+       "parse_outcome": "accepted",
+       "tool": "submit_decisions",
+       "operation_count": 1,
+       "validation_outcome": "accepted",
+       "outstanding_after": {
+        "unclustered": 0,
+        "awaiting_judgment": 0,
+        "reserved_dispatch": 0
+       }
+      },
+      {
+       "run_id": "run:ca7cea5c-4915-4b21-abc3-ae6e943d864d",
+       "pass": 0,
+       "turn": 3,
+       "prompt_sha256": "cc686979460a7a4d672ff9f8365f85dfed13d8847bdd5241d2a86cc634abd279",
+       "prompt_chars": 10139,
+       "requested_max_tokens": 8000,
+       "effective_max_tokens": "unknown",
+       "outstanding_before": {
+        "unclustered": 0,
+        "awaiting_judgment": 0,
+        "reserved_dispatch": 0
+       },
+       "history_omitted_records": 0,
+       "retry": false,
+       "role": "consolidator",
+       "reasoning_effort": "low",
+       "temperature": 0,
+       "stop": null,
+       "http_status": 200,
+       "response_model": "local-model",
+       "finish_reason": "stop",
+       "stop_reason": null,
+       "prompt_tokens": 2768,
+       "completion_tokens": 88,
+       "total_tokens": 2856,
+       "reasoning_tokens": 13,
+       "latency_s": 7.065,
+       "response_chars": 263,
+       "has_text": true,
+       "native_tool_call_count": 0,
+       "usage": {
+        "prompt_tokens": 2768,
+        "completion_tokens": 88,
+        "total_tokens": 2856,
+        "prompt_tokens_details": {
+         "cached_tokens": 1252
+        },
+        "completion_tokens_details": {
+         "reasoning_tokens": 13
+        }
+       },
+       "parse_outcome": "accepted",
+       "tool": "finish",
+       "operation_count": 1,
+       "validation_outcome": "accepted",
+       "outstanding_after": {
+        "unclustered": 0,
+        "awaiting_judgment": 0,
+        "reserved_dispatch": 0
+       }
+      }
+     ]
+    },
+    {
+     "fixture": "large",
+     "checks": {
+      "buried_match_found": true,
+      "opposing_preserved_separate": true,
+      "singleton_dispatched": true,
+      "repeated_weak_deferred": true,
+      "used_retrieval_tool": true
+     },
+     "model_calls": 5,
+     "tool_calls": [
+      "search_keyword",
+      "search_keyword",
+      "prior_workflow_outcomes",
+      "submit_decisions"
+     ],
+     "approx_tokens": 29735,
+     "diagnostics": [
+      {
+       "run_id": "run:cc331c0f-8da1-407f-84ec-8b29d519606c",
+       "pass": 0,
+       "turn": 1,
+       "prompt_sha256": "08ed29ad531d3b9b577af74e41ca833fcca702d834ce535626b5f4fad6da4966",
+       "prompt_chars": 21037,
+       "requested_max_tokens": 8000,
+       "effective_max_tokens": "unknown",
+       "outstanding_before": {
+        "unclustered": 4,
+        "awaiting_judgment": 0,
+        "reserved_dispatch": 0
+       },
+       "history_omitted_records": 0,
+       "retry": false,
+       "role": "consolidator",
+       "reasoning_effort": "low",
+       "temperature": 0,
+       "stop": null,
+       "http_status": 200,
+       "response_model": "local-model",
+       "finish_reason": "stop",
+       "stop_reason": null,
+       "prompt_tokens": 6621,
+       "completion_tokens": 115,
+       "total_tokens": 6736,
+       "reasoning_tokens": 25,
+       "latency_s": 17.819,
+       "response_chars": 338,
+       "has_text": true,
+       "native_tool_call_count": 0,
+       "usage": {
+        "prompt_tokens": 6621,
+        "completion_tokens": 115,
+        "total_tokens": 6736,
+        "prompt_tokens_details": {
+         "cached_tokens": 1189
+        },
+        "completion_tokens_details": {
+         "reasoning_tokens": 25
+        }
+       },
+       "parse_outcome": "accepted",
+       "tool": "search_keyword",
+       "operation_count": 1,
+       "validation_outcome": "accepted",
+       "outstanding_after": {
+        "unclustered": 4,
+        "awaiting_judgment": 0,
+        "reserved_dispatch": 0
+       }
+      },
+      {
+       "run_id": "run:cc331c0f-8da1-407f-84ec-8b29d519606c",
+       "pass": 0,
+       "turn": 2,
+       "prompt_sha256": "5075d0462262d11966efbb74c93be1ea7979f8a3da5b619b78a6b8fb0437027a",
+       "prompt_chars": 21716,
+       "requested_max_tokens": 8000,
+       "effective_max_tokens": "unknown",
+       "outstanding_before": {
+        "unclustered": 4,
+        "awaiting_judgment": 0,
+        "reserved_dispatch": 0
+       },
+       "history_omitted_records": 0,
+       "retry": false,
+       "role": "consolidator",
+       "reasoning_effort": "low",
+       "temperature": 0,
+       "stop": null,
+       "http_status": 200,
+       "response_model": "local-model",
+       "finish_reason": "stop",
+       "stop_reason": null,
+       "prompt_tokens": 6826,
+       "completion_tokens": 148,
+       "total_tokens": 6974,
+       "reasoning_tokens": 65,
+       "latency_s": 7.68,
+       "response_chars": 315,
+       "has_text": true,
+       "native_tool_call_count": 0,
+       "usage": {
+        "prompt_tokens": 6826,
+        "completion_tokens": 148,
+        "total_tokens": 6974,
+        "prompt_tokens_details": {
+         "cached_tokens": 6562
+        },
+        "completion_tokens_details": {
+         "reasoning_tokens": 65
+        }
+       },
+       "parse_outcome": "accepted",
+       "tool": "search_keyword",
+       "operation_count": 1,
+       "validation_outcome": "accepted",
+       "outstanding_after": {
+        "unclustered": 4,
+        "awaiting_judgment": 0,
+        "reserved_dispatch": 0
+       }
+      },
+      {
+       "run_id": "run:cc331c0f-8da1-407f-84ec-8b29d519606c",
+       "pass": 0,
+       "turn": 3,
+       "prompt_sha256": "35c6275f233dc6f1e0e4061ae2d8e0207ab5063170d3f4a43d854b14ccd0f89b",
+       "prompt_chars": 21977,
+       "requested_max_tokens": 8000,
+       "effective_max_tokens": "unknown",
+       "outstanding_before": {
+        "unclustered": 4,
+        "awaiting_judgment": 0,
+        "reserved_dispatch": 0
+       },
+       "history_omitted_records": 0,
+       "retry": false,
+       "role": "consolidator",
+       "reasoning_effort": "low",
+       "temperature": 0,
+       "stop": null,
+       "http_status": 200,
+       "response_model": "local-model",
+       "finish_reason": "stop",
+       "stop_reason": null,
+       "prompt_tokens": 6884,
+       "completion_tokens": 163,
+       "total_tokens": 7047,
+       "reasoning_tokens": 64,
+       "latency_s": 9.128,
+       "response_chars": 391,
+       "has_text": true,
+       "native_tool_call_count": 0,
+       "usage": {
+        "prompt_tokens": 6884,
+        "completion_tokens": 163,
+        "total_tokens": 7047,
+        "prompt_tokens_details": {
+         "cached_tokens": 6562
+        },
+        "completion_tokens_details": {
+         "reasoning_tokens": 64
+        }
+       },
+       "parse_outcome": "accepted",
+       "tool": "prior_workflow_outcomes",
+       "operation_count": 1,
+       "validation_outcome": "accepted",
+       "outstanding_after": {
+        "unclustered": 4,
+        "awaiting_judgment": 0,
+        "reserved_dispatch": 0
+       }
+      },
+      {
+       "run_id": "run:cc331c0f-8da1-407f-84ec-8b29d519606c",
+       "pass": 0,
+       "turn": 4,
+       "prompt_sha256": "bc67adbe74d54ff81bbd6438969bfb426ba9894e863626dbc69e8e93e0cc2921",
+       "prompt_chars": 23426,
+       "requested_max_tokens": 8000,
+       "effective_max_tokens": "unknown",
+       "outstanding_before": {
+        "unclustered": 4,
+        "awaiting_judgment": 0,
+        "reserved_dispatch": 0
+       },
+       "history_omitted_records": 0,
+       "retry": false,
+       "role": "consolidator",
+       "reasoning_effort": "low",
+       "temperature": 0,
+       "stop": null,
+       "http_status": 200,
+       "response_model": "local-model",
+       "finish_reason": "stop",
+       "stop_reason": null,
+       "prompt_tokens": 7322,
+       "completion_tokens": 745,
+       "total_tokens": 8067,
+       "reasoning_tokens": 251,
+       "latency_s": 38.525,
+       "response_chars": 2105,
+       "has_text": true,
+       "native_tool_call_count": 0,
+       "usage": {
+        "prompt_tokens": 7322,
+        "completion_tokens": 745,
+        "total_tokens": 8067,
+        "prompt_tokens_details": {
+         "cached_tokens": 6562
+        },
+        "completion_tokens_details": {
+         "reasoning_tokens": 251
+        }
+       },
+       "parse_outcome": "accepted",
+       "tool": "submit_decisions",
+       "operation_count": 4,
+       "validation_outcome": "accepted",
+       "outstanding_after": {
+        "unclustered": 0,
+        "awaiting_judgment": 0,
+        "reserved_dispatch": 0
+       }
+      },
+      {
+       "run_id": "run:cc331c0f-8da1-407f-84ec-8b29d519606c",
+       "pass": 0,
+       "turn": 5,
+       "prompt_sha256": "49232ee2e5708dad1dd6dc4fffc03e0ec9d37003deda6e45fd889101b3bb5636",
+       "prompt_chars": 27239,
+       "requested_max_tokens": 8000,
+       "effective_max_tokens": "unknown",
+       "outstanding_before": {
+        "unclustered": 0,
+        "awaiting_judgment": 0,
+        "reserved_dispatch": 0
+       },
+       "history_omitted_records": 0,
+       "retry": false,
+       "role": "consolidator",
+       "reasoning_effort": "low",
+       "temperature": 0,
+       "stop": null,
+       "http_status": 200,
+       "response_model": "local-model",
+       "finish_reason": "stop",
+       "stop_reason": null,
+       "prompt_tokens": 8401,
+       "completion_tokens": 109,
+       "total_tokens": 8510,
+       "reasoning_tokens": 12,
+       "latency_s": 22.827,
+       "response_chars": 414,
+       "has_text": true,
+       "native_tool_call_count": 0,
+       "usage": {
+        "prompt_tokens": 8401,
+        "completion_tokens": 109,
+        "total_tokens": 8510,
+        "prompt_tokens_details": {
+         "cached_tokens": 1189
+        },
+        "completion_tokens_details": {
+         "reasoning_tokens": 12
+        }
+       },
+       "parse_outcome": "accepted",
+       "tool": "finish",
+       "operation_count": 1,
+       "validation_outcome": "accepted",
+       "outstanding_after": {
+        "unclustered": 0,
+        "awaiting_judgment": 0,
+        "reserved_dispatch": 0
+       }
+      }
+     ]
+    }
+   ]
+  }
+ },
+ "workarounds": {
+  "removed": [
+   "<=3 operations playbook cap",
+   "<=8-word summaries/titles",
+   "<=6-word reasons",
+   "canonical line protocol",
+   "6000-char history slice",
+   "10-item summary formatter claiming completeness",
+   "forever duplicate-read guard",
+   "parse retry without delivered correction"
+  ],
+  "retained_adapter_only": [
+   "legacy line decoder",
+   "requested max_tokens/effort/sampling/stop",
+   "native tool-call decoding",
+   "finish/usage diagnostics"
+  ],
+  "retained_core": [
+   "bounded passes",
+   "pending-first recovery",
+   "dispatch reservations/idempotency",
+   "whole-envelope validation",
+   "truthful completeness/pagination"
+  ]
+ },
+ "commands": [
+  "python3 -m unittest discover -s poc/tests -v",
+  "python3 poc/lite/demo.py",
+  "python3 poc/lite/agentic_eval.py --judge scripted",
+  "uv run --with sentence-transformers python poc/lite/agentic_eval.py --judge local --model BAAI/bge-m3 --output-tokens 8000 --out /tmp/ceres-clean31/agentic-eval-local.json",
+  "python3 poc/lite/truncation_diagnosis.py --observations <frozen-observations.json> --out /tmp/ceres-truncation-diagnosis.json --repeats 3 --original-cap 5000",
+  "uv run --with sentence-transformers python poc/lite/taskd_trial.py --observations <frozen-observations.json> --gold-file <prior-report.json> --out /tmp/ceres-clean31 --judge local --model BAAI/bge-m3 --only-agentic --arms clean31,clean31-r2,clean31-r3 --clean-output-tokens 16000 --clean-repeats 2",
+  "uv run --with sentence-transformers python poc/lite/longitudinal.py --judge local --model BAAI/bge-m3 --out /tmp/ceres-clean31/longitudinal --label clean-reference",
+  "uv run --with sentence-transformers python poc/lite/full_sim.py --judge local --model BAAI/bge-m3 --out /tmp/ceres-clean31/full-sim --label clean-reference"
+ ],
+ "standing_simulations": {
+  "runner_note": "longitudinal and planted-codebase full simulation exercise Lite pipeline consolidator; frozen clean31 and acceptance fixtures exercise AgenticConsolidator",
+  "longitudinal": {
+   "score": "33/33",
+   "model_calls": 75,
+   "breakdown": {
+    "judge": 53,
+    "splitter": 17,
+    "triage": 0,
+    "miner": 5
+   },
+   "label": "local-model inference"
+  },
+  "planted_codebase_full_sim": {
+   "total_model_calls": 45,
+   "entities": 11,
+   "observations": 39,
+   "work_items": 9,
+   "events": 90,
+   "edges": 70,
+   "working_tests_pass": true,
+   "completed": "work:remove-JK-2005",
+   "label": "local-model inference"
+  },
+  "local_model_server_stopped_verified": true
+ }
+}
