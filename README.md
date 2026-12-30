@@ -36,8 +36,13 @@ bidirectional relationship.
 The consolidator is an agent, not a fixed pipeline. It receives a
 bounded batch and truthfully-labelled context, chooses whether
 retrieval is needed, groups observations, and submits structured
-decisions. Python enforces the durable invariants: identity,
-receipts, cooldowns, one open workflow per cluster, and recovery.
+decisions. `submit_decisions` is its only write action; every other
+tool is a read, and lower-level mutations stay inside the executor.
+Python enforces the durable invariants: identity, receipts,
+cooldowns, one open workflow per cluster, and recovery. A rejected
+operation leaves no partial change, and only eligible work can
+start: dispatch checks scope, expiry, cooldown, and post-outcome
+recurrence at dispatch time.
 
 ## Quickstart (offline)
 

@@ -36,7 +36,7 @@ from lite import (  # noqa: E402
     parse_model_action,
 )
 from lite.agentic_eval import large_fixture, scripted_factory, small_fixture  # noqa: E402
-from lite.contract import PLAYBOOK, summarize_result  # noqa: E402
+from lite.contract import PLAYBOOK, TOOL_SPECS, summarize_result  # noqa: E402
 
 
 class StoreTestCase(unittest.TestCase):
@@ -65,12 +65,12 @@ class StoreTestCase(unittest.TestCase):
                      text="legacy_status_code appears unread",
                      author="agent:a", summary=None):
         self.observe(oid, text, author)
-        return self.tools.create_cluster(
+        return self.tools._create_cluster(
             oid, summary or text, "test signal")["id"]
 
     def dispatch_cluster(self, cluster_id, title="Investigate signal",
                          rationale="concrete signal"):
-        return self.tools.dispatch(cluster_id, title, rationale)
+        return self.tools._dispatch(cluster_id, title, rationale)
 
 
 class SchemaAndIntakeTest(StoreTestCase):
@@ -112,9 +112,9 @@ class SchemaAndIntakeTest(StoreTestCase):
         statuses = [r[0] for r in self.store.db.execute(
             "SELECT status FROM observations ORDER BY id")]
         self.assertEqual(statuses, ["active", "active"])
-        cluster_id = self.tools.create_cluster(
+        cluster_id = self.tools._create_cluster(
             "obs:1", "legacy_status_code appears unread", "signal")["id"]
-        self.tools.join_cluster(
+        self.tools._join_cluster(
             "obs:2", cluster_id, "independent exact trace")
         cluster = self.store.get_cluster(cluster_id)
         self.assertEqual(cluster["reinforcement"], 2)
@@ -229,7 +229,7 @@ class ExternalIdentityTest(StoreTestCase):
             "obs:k1", "Remove knob flag", "workflow:knob-removal",
             external_namespace="knob-removal", external_link_id="flag")
         self.observe("obs:a", "flag looks unused", "agent:a")
-        self.tools.join_cluster(
+        self.tools._join_cluster(
             "obs:a", linked["cluster_id"],
             "independent unlinked reinforcement")
         cluster = self.store.get_cluster(linked["cluster_id"])
@@ -311,8 +311,8 @@ class ClusterBehaviorTest(StoreTestCase):
             "obs:1", "x is deprecated and unused", "agent:a")
         self.observe("obs:2", "x is deprecated and unused", "agent:b")
         self.observe("obs:3", "x still looks unused", "agent:b")
-        self.tools.join_cluster("obs:2", cluster_id, "agreeing trace")
-        self.tools.join_cluster("obs:3", cluster_id, "agreeing trace")
+        self.tools._join_cluster("obs:2", cluster_id, "agreeing trace")
+        self.tools._join_cluster("obs:3", cluster_id, "agreeing trace")
         cluster = self.store.get_cluster(cluster_id)
         self.assertEqual(cluster["reinforcement"], 3)
         self.assertEqual(cluster["distinct_authors"], 2)
@@ -342,7 +342,7 @@ class ClusterBehaviorTest(StoreTestCase):
         self.observe(
             "obs:2", "legacy_status_code must be kept; billing reads it",
             "agent:b")
-        keep_id = self.tools.create_cluster(
+        keep_id = self.tools._create_cluster(
             "obs:2", "legacy_status_code must be kept",
             "opposing claim; ordinary separate cluster")["id"]
         self.assertNotEqual(remove_id, keep_id)
@@ -400,14 +400,14 @@ class ClusterBehaviorTest(StoreTestCase):
                         location={"repository": "app",
                                   "revision": f"rev-{index}",
                                   "path": f"src/{claim}.py"})
-                    clusters[claim] = tools.create_cluster(
+                    clusters[claim] = tools._create_cluster(
                         oid, claims[claim][1],
                         "ordinary claim cluster")["id"]
                 for claim in ("remove", "keep"):
                     oid = f"obs:{claim}:2"
                     store.observe(oid, claims[claim][0],
                                   f"agent:{claim}-repeat")
-                    tools.join_cluster(
+                    tools._join_cluster(
                         oid, clusters[claim],
                         "repeat supports only its own claim")
                 self.assertNotEqual(clusters["remove"], clusters["keep"])
@@ -425,7 +425,7 @@ class ClusterBehaviorTest(StoreTestCase):
     def test_exact_identifier_search_raw_pending_paginated(self):
         self.observe("obs:1", "legacy_status_code appears unread",
                      "agent:a")
-        cluster_id = self.tools.create_cluster(
+        cluster_id = self.tools._create_cluster(
             "obs:1", "legacy_status_code appears unread", "signal")["id"]
         self.observe("obs:2", "Billing still reads legacy_status_code",
                      "agent:b")  # pending/unclustered
@@ -466,14 +466,14 @@ class ClusterBehaviorTest(StoreTestCase):
                     "agent:a", location={"repository": "app",
                                          "revision": "r1",
                                          "path": "src/flags.py"})
-                remove_id = tools.create_cluster(
+                remove_id = tools._create_cluster(
                     "obs:1", "legacy_status_code appears unread",
                     "removal signal")["id"]
                 store.observe(
                     "obs:2", "The old status flag legacy_status_code "
                              "appears unused", "agent:b")
-                tools.join_cluster("obs:2", remove_id, "agreeing trace")
-                dispatched = tools.dispatch(
+                tools._join_cluster("obs:2", remove_id, "agreeing trace")
+                dispatched = tools._dispatch(
                     remove_id, "Investigate removing legacy_status_code",
                     "two independent traces")
                 dispatch_id = dispatched["payload"]["dispatch_id"]
@@ -488,7 +488,7 @@ class ClusterBehaviorTest(StoreTestCase):
                     store.observe(
                         oid, "legacy_status_code appears unread",
                         f"agent:repeat-{i}")
-                    tools.join_cluster(oid, remove_id, "repeat support")
+                    tools._join_cluster(oid, remove_id, "repeat support")
                 reinforcement_before = store.get_cluster(
                     remove_id)["reinforcement"]
                 store.observe(
@@ -527,16 +527,16 @@ class ClusterBehaviorTest(StoreTestCase):
                 payload = store.dispatch_payload(dispatch_id)
                 self.assertNotIn("competing_clusters", payload)
                 # Consolidate late evidence as an ordinary cluster.
-                keep_id = tools.create_cluster(
+                keep_id = tools._create_cluster(
                     "obs:3", "Billing still reads legacy_status_code",
                     "opposing evidence, ordinary cluster")["id"]
-                tools.defer(keep_id,
+                tools._defer(keep_id,
                             "evidence for investigator; no second "
                             "removal workflow")
                 store.observe(
                     "obs:4", "Billing still reads legacy_status_code",
                     "agent:billing-2")
-                tools.join_cluster("obs:4", keep_id,
+                tools._join_cluster("obs:4", keep_id,
                                    "repeat supports reader claim only")
                 self.assertEqual(
                     store.get_cluster(remove_id)["reinforcement"],
@@ -611,16 +611,13 @@ class ClusterBehaviorTest(StoreTestCase):
         cluster_id = self.make_cluster(
             "obs:1", "billing still reads x", "agent:a",
             "billing reader blocks x removal")
-        self.tools.defer(cluster_id, "reader still present")
+        self.tools._defer(cluster_id, "reader still present")
         self.store.set_clock("2027-02-01T12:00:00+00:00")
         self.observe(
             "obs:2", "billing migrated off x; zero readers remain",
             "agent:b", created_at="2027-02-01T12:00:00+00:00")
-        self.tools.join_cluster(
+        self.tools._join_cluster(
             "obs:2", cluster_id, "later migration evidence")
-        self.tools.update_summary(
-            cluster_id, "x has zero readers after billing migration",
-            "later evidence supersedes reader claim")
         dispatched = self.dispatch_cluster(
             cluster_id, "Investigate removing x",
             "migration removed the last reader")
@@ -660,7 +657,7 @@ class DispatchAndOutcomeTest(StoreTestCase):
             raise RuntimeError("simulated crash after remote creation")
 
         with self.assertRaises(RuntimeError):
-            self.tools.dispatch(
+            self.tools._dispatch(
                 cluster_id, "Investigate legacy flag",
                 "concrete unread signal", after_remote_create=crash)
         self.assertEqual(self.workflow.created_count, 1)
@@ -678,7 +675,7 @@ class DispatchAndOutcomeTest(StoreTestCase):
 
     def test_dispatch_cluster_helper_replays_reserved_dispatch(self):
         cluster_id = self.make_cluster()
-        reserved = self.tools.reserve_dispatch(
+        reserved = self.tools._reserve_dispatch(
             cluster_id, "Investigate signal", "concrete signal")
         dispatched = dispatch_cluster(
             self.store, reserved["dispatch_id"], self.workflow)
@@ -728,7 +725,7 @@ class DispatchAndOutcomeTest(StoreTestCase):
         self.observe("obs:2", "still nothing reads the legacy flag",
                      "agent:b",
                      created_at="2027-03-01T12:00:00+00:00")
-        self.tools.join_cluster(
+        self.tools._join_cluster(
             "obs:2", cluster_id, "post-outcome reinforcement")
         second = self.dispatch_cluster(
             cluster_id, "Investigate legacy flag again",
@@ -751,7 +748,7 @@ class DispatchAndOutcomeTest(StoreTestCase):
         self.observe("obs:2", "legacy flag was reintroduced",
                      "agent:b",
                      created_at="2027-05-01T12:00:00+00:00")
-        self.tools.join_cluster("obs:2", cluster_id, "recurrence trace")
+        self.tools._join_cluster("obs:2", cluster_id, "recurrence trace")
         blocked = self.dispatch_cluster(
             cluster_id, "Investigate recurrence", "one new trace")
         self.assertEqual(blocked["decision"],
@@ -759,7 +756,7 @@ class DispatchAndOutcomeTest(StoreTestCase):
         self.observe("obs:3", "reintroduced legacy flag is unread",
                      "agent:c",
                      created_at="2027-05-01T12:00:00+00:00")
-        self.tools.join_cluster("obs:3", cluster_id, "second trace")
+        self.tools._join_cluster("obs:3", cluster_id, "second trace")
         second = self.dispatch_cluster(
             cluster_id, "Investigate recurrence",
             "two post-completion traces")
@@ -824,17 +821,17 @@ class BatchAndRecoveryTest(StoreTestCase):
             {"kind": "defer", "target": "weak",
              "reason": "cosmetic only"},
         ]
-        out = self.tools.apply_consolidation(ops, batch_id="batch-1")
+        out = self.tools._apply_operations(ops, batch_id="batch-1")
         self.assertEqual([r["status"] for r in out["receipts"]],
                          ["applied"] * 4)
         self.assertEqual(self.workflow.created_count, 1)
-        again = self.tools.apply_consolidation(ops, batch_id="batch-1")
+        again = self.tools._apply_operations(ops, batch_id="batch-1")
         self.assertEqual([r["status"] for r in again["receipts"]],
                          ["already_applied"] * 4)
         self.assertEqual(self.workflow.created_count, 1)
 
         self.observe("obs:4", "another weak thing", "agent:d")
-        bad = self.tools.apply_consolidation([
+        bad = self.tools._apply_operations([
             {"kind": "create", "ref": "bad",
              "observations": ["obs:missing"], "summary": "x",
              "reason": "invalid observation"},
@@ -852,7 +849,7 @@ class BatchAndRecoveryTest(StoreTestCase):
 
     def test_malformed_envelope_rejected_before_mutation_and_replay(self):
         self.observe("obs:1", "retry loop stuck", "agent:a")
-        out = self.tools.apply_consolidation([
+        out = self.tools._apply_operations([
             {"kind": "create", "ref": "new1",
              "observations": ["obs:1"], "summary": "retry loop stuck",
              "reason": "signal"},
@@ -944,22 +941,19 @@ class BatchAndRecoveryTest(StoreTestCase):
                     segment = prompt.split(
                         "Remaining bounded observations", 1)[-1]
                     segment = segment.split("Clusters awaiting", 1)[0]
-                    ids = re.findall(r'"id":"(obs:\d+)"', segment)
-                    ops = []
-                    for oid in ids:
-                        ref = "r" + oid.split(":")[1]
-                        ops.append({
-                            "kind": "create", "ref": ref,
-                            "observations": [oid],
-                            "summary": f"helper {oid} unused",
-                            "reason": "distinct signal"})
-                        ops.append({
-                            "kind": "defer", "target": ref,
-                            "reason": "low priority"})
+                    ids = list(dict.fromkeys(
+                        re.findall(r'"id":"(obs:\d+)"', segment)))[:2]
+                    decisions = [{
+                        "ref": "r" + oid.split(":")[1],
+                        "observation_ids": [oid], "action": "create",
+                        "summary": f"helper {oid} unused",
+                        "disposition": "defer",
+                        "rationale": "distinct signal, low priority"}
+                        for oid in ids]
                     return json.dumps({
-                        "tool": "apply_consolidation",
+                        "tool": "submit_decisions",
                         "args": {"batch_id": f"cap-{expected}",
-                                 "operations": ops},
+                                 "decisions": decisions},
                         "reason": "batch straightforward cases"})
 
             result = AgenticConsolidator(
@@ -978,16 +972,16 @@ class BatchAndRecoveryTest(StoreTestCase):
             "reserved_dispatch": 0})
 
     def test_malformed_output_and_budget_preserve_pending_decision(self):
-        self.observe("obs:1", "legacy flag unread", "agent:a")
+        # An externally linked observation starts as a cluster of one
+        # awaiting judgment: pending work with no model write yet.
+        linked = self.observe(
+            "obs:1", "legacy flag unread", "agent:a",
+            external_namespace="flag-removal", external_link_id="legacy")
+        cluster_id = linked["cluster_id"]
         model = ScriptedModel([
-            {"tool": "create_cluster",
-             "args": {"observation_id": "obs:1",
-                      "summary": "legacy flag unread",
-                      "reason": "new signal"},
-             "reason": "cluster first"},
-            '{"tool":"apply_consolidation","args":{"operations":[',
-            '{"tool":"apply_consolidation","args":{"operations":[',
-            '{"tool":"apply_consolidation","args":{"operations":[',
+            '{"tool":"submit_decisions","args":{"decisions":[',
+            '{"tool":"submit_decisions","args":{"decisions":[',
+            '{"tool":"submit_decisions","args":{"decisions":[',
         ])
         first = AgenticConsolidator(
             self.store, model, workflow_system=self.workflow).run()
@@ -996,26 +990,20 @@ class BatchAndRecoveryTest(StoreTestCase):
         self.assertEqual(first["outstanding"]["awaiting_judgment"], 1)
         self.reopen()
 
-        class Decide(ScriptedModel):
-            def __call__(self, prompt):
-                if getattr(self, "_done", False):
-                    return json.dumps({
-                        "tool": "finish", "args": {"summary": "decided"},
-                        "reason": "pending resolved"})
-                self._done = True
-                match = re.search(
-                    r'"id":"(cluster:[0-9a-f-]{36})"', prompt)
-                return json.dumps({
-                    "tool": "apply_consolidation",
-                    "args": {"batch_id": "resume-1", "operations": [{
-                        "kind": "dispatch", "target": match.group(1),
-                        "title": "Investigate legacy flag",
-                        "reason": "pending concrete signal"}]},
-                    "reason": "resume pending decision"})
-
+        model = ScriptedModel([
+            {"tool": "submit_decisions", "args": {
+                "batch_id": "resume-1", "decisions": [{
+                    "ref": "legacy", "observation_ids": ["obs:1"],
+                    "action": "existing", "target": cluster_id,
+                    "disposition": "dispatch",
+                    "title": "Investigate legacy flag",
+                    "rationale": "pending concrete signal"}]},
+             "reason": "resume pending decision"},
+            {"tool": "finish", "args": {"summary": "decided"},
+             "reason": "pending resolved"},
+        ])
         second = AgenticConsolidator(
-            self.store, Decide([]),
-            workflow_system=self.workflow).run()
+            self.store, model, workflow_system=self.workflow).run()
         self.assertEqual(second["outstanding"]["awaiting_judgment"], 0)
         self.assertEqual(self.workflow.created_count, 1)
 
@@ -1023,18 +1011,22 @@ class BatchAndRecoveryTest(StoreTestCase):
         third = AgenticConsolidator(
             self.store,
             ScriptedModel([{
-                "tool": "create_cluster",
-                "args": {"observation_id": "obs:2",
-                         "summary": "other helper unused",
-                         "reason": "new signal"},
-                "reason": "cluster"}]),
+                "tool": "submit_decisions", "args": {
+                    "batch_id": "budget", "decisions": [{
+                        "ref": "other", "observation_ids": ["obs:2"],
+                        "action": "create",
+                        "summary": "other helper unused",
+                        "disposition": "defer",
+                        "rationale": "weak singleton"}]},
+                "reason": "decide, then budget pauses before finish"}]),
             workflow_system=self.workflow, max_model_calls=1).run()
         self.assertEqual(third["paused"], "model_call_budget")
-        self.assertEqual(third["outstanding"]["awaiting_judgment"], 1)
+        self.assertEqual(third["outstanding"]["unclustered"], 0)
+        self.assertEqual(third["outstanding"]["awaiting_judgment"], 0)
 
     def test_reserved_dispatch_reconciles_on_restart_runner(self):
         self.observe("obs:1", "legacy flag unread", "agent:a")
-        out = self.tools.apply_consolidation([
+        out = self.tools._apply_operations([
             {"kind": "create", "ref": "c1",
              "observations": ["obs:1"],
              "summary": "legacy flag unread", "reason": "signal"},
@@ -1098,7 +1090,7 @@ class ContractAndAdapterTest(StoreTestCase):
         self.observe("obs:1", "retry loop stuck", "agent:a")
         with self.assertRaises(ModelOutputError) as caught:
             parse_model_action(
-                "apply_consolidation b1\n"
+                "submit_decisions b1\n"
                 "create|new1|obs:1|retry loop stuck|signal\n"
                 "dispatch|new1|Investigate retry loop|signal")
         self.assertEqual(caught.exception.category,
@@ -1115,12 +1107,11 @@ class ContractAndAdapterTest(StoreTestCase):
                     parse_model_action(raw)
 
     def test_retry_instruction_delivered_and_no_replay(self):
-        self.observe("obs:1", "legacy flag unread", "agent:a")
+        self.observe(
+            "obs:1", "legacy flag unread", "agent:a",
+            external_namespace="flag-removal", external_link_id="legacy")
         model = ScriptedModel([
-            {"tool": "create_cluster", "args": {
-                "observation_id": "obs:1",
-                "summary": "legacy flag unread", "reason": "signal"},
-             "reason": "cluster"},
+            {"tool": "counts", "args": {}, "reason": "assess first"},
             '{"tool":"submit_decisions","args":{"decisions":[',
             {"tool": "finish", "args": {"summary": "still pending"},
              "reason": "try finish"},
@@ -1142,7 +1133,7 @@ class ContractAndAdapterTest(StoreTestCase):
         for i in range(23):
             cluster_id = self.make_cluster(
                 f"seed:{i}", f"seed signal {i}", "agent:seed")
-            self.tools.defer(cluster_id, "seed decision")
+            self.tools._defer(cluster_id, "seed decision")
             ids.append(cluster_id)
         self.observe("obs:new", "new distinct signal", "agent:a")
         model = ScriptedModel([
@@ -1176,7 +1167,7 @@ class ContractAndAdapterTest(StoreTestCase):
         for i in range(3):
             cluster_id = self.make_cluster(
                 f"seed:{i}", f"seed signal {i}", "agent:seed")
-            self.tools.defer(cluster_id, "seed decision")
+            self.tools._defer(cluster_id, "seed decision")
         self.observe("obs:new", "new signal", "agent:a")
         actions = [{"tool": "list_cluster_summaries",
                     "args": {"limit": 3}, "reason": "read once"}]
@@ -1301,6 +1292,180 @@ class ContractAndAdapterTest(StoreTestCase):
         self.assertEqual(self.store.stats()["clusters"], 0)
 
 
+
+class P0GuaranteesTest(StoreTestCase):
+    """One write interface; atomic rejection; eligible work only."""
+
+    def test_submit_decisions_is_the_only_model_facing_write(self):
+        writes = {name for name in TOOL_SPECS
+                  if name not in ("counts", "list_cluster_summaries",
+                                  "search_meaning", "search_keyword",
+                                  "search_identifier",
+                                  "inspect_cluster",
+                                  "inspect_observation",
+                                  "prior_workflow_outcomes",
+                                  "outstanding_work", "finish")}
+        self.assertEqual(writes, {"submit_decisions"})
+        self.assertIn("only write action", PLAYBOOK)
+        self.observe("obs:1", "legacy flag unread", "agent:a")
+        for name, args in [
+                ("create_cluster", {"observation_id": "obs:1",
+                                    "summary": "x", "reason": "y"}),
+                ("join_cluster", {"observation_id": "obs:1",
+                                  "cluster_id": "c", "reason": "y"}),
+                ("update_summary", {"cluster_id": "c", "summary": "x",
+                                    "reason": "y"}),
+                ("dispatch", {"cluster_id": "c", "title": "x",
+                              "rationale": "y"}),
+                ("defer", {"cluster_id": "c", "reason": "y"}),
+                ("apply_consolidation", {"operations": []})]:
+            with self.subTest(tool=name):
+                result = self.tools.call(name, args)
+                self.assertIn("unknown tool", result["error"])
+        self.assertIsNone(
+            self.store.get_observation("obs:1")["cluster_id"])
+        self.assertEqual(self.store.stats()["clusters"], 0)
+
+    def test_rejected_two_observation_operation_leaves_no_partial(self):
+        self.observe("obs:1", "retry loop has no exit", "agent:a")
+        self.observe("obs:2", "retry loop stuck at root", "agent:b")
+        decisions = [{
+            "ref": "retry", "observation_ids": ["obs:1", "obs:2"],
+            "action": "create", "summary": "retry loop has no exit",
+            "disposition": "dispatch",
+            "title": "Investigate retry loop",
+            "rationale": "two independent traces"}]
+        real_join = self.tools._join_cluster
+        calls = {"n": 0}
+
+        def failing_join(*args, **kwargs):
+            calls["n"] += 1
+            raise RuntimeError("injected failure on second observation")
+
+        self.tools._join_cluster = failing_join
+        out = self.tools.submit_decisions(decisions, batch_id="atomic")
+        self.assertEqual([r["status"] for r in out["receipts"]],
+                         ["rejected", "rejected"])
+        # No partial change: neither observation assigned, no cluster,
+        # no dispatch reservation, no workflow.
+        for oid in ("obs:1", "obs:2"):
+            self.assertIsNone(
+                self.store.get_observation(oid)["cluster_id"])
+        self.assertEqual(self.store.stats()["clusters"], 0)
+        self.assertEqual(self.store.stats()["dispatches"], 0)
+        self.assertEqual(self.workflow.created_count, 0)
+
+        # Restart and retry the identical submission: it completes
+        # exactly once, without duplicating cluster or workflow.
+        self.reopen()
+        retry = self.tools.submit_decisions(decisions, batch_id="atomic")
+        self.assertEqual([r["status"] for r in retry["receipts"]],
+                         ["applied", "applied"])
+        cluster_ids = {self.store.get_observation(oid)["cluster_id"]
+                       for oid in ("obs:1", "obs:2")}
+        self.assertEqual(len(cluster_ids), 1)
+        self.assertEqual(self.store.stats()["clusters"], 1)
+        self.assertEqual(self.workflow.created_count, 1)
+        replay = self.tools.submit_decisions(decisions, batch_id="atomic")
+        self.assertEqual([r["status"] for r in replay["receipts"]],
+                         ["already_applied", "already_applied"])
+        self.assertEqual(self.workflow.created_count, 1)
+
+    def test_expired_cluster_cannot_dispatch(self):
+        cluster_id = self.make_cluster()
+        self.store.set_clock("2027-05-01T12:00:00+00:00")
+        # Past expires_at even before soft-expiry runs.
+        out = self.tools.submit_decisions([{
+            "ref": "stale", "observation_ids": ["obs:1"],
+            "action": "existing", "target": cluster_id,
+            "disposition": "dispatch", "title": "Investigate signal",
+            "rationale": "stale signal"}],
+            batch_id="expired-open")
+        self.assertEqual(out["receipts"][0]["status"], "rejected")
+        self.assertIn("expired", out["receipts"][0]["error"])
+        self.assertEqual(self.store.expire_clusters(), 1)
+        out = self.tools.submit_decisions([{
+            "ref": "stale", "observation_ids": ["obs:1"],
+            "action": "existing", "target": cluster_id,
+            "disposition": "dispatch", "title": "Investigate signal",
+            "rationale": "stale signal"}],
+            batch_id="expired-status")
+        self.assertEqual(out["receipts"][0]["status"], "rejected")
+        self.assertEqual(self.workflow.created_count, 0)
+        cluster = self.store.get_cluster(cluster_id)
+        self.assertIsNone(cluster["dispatch_reserved_key"])
+        self.assertIsNone(cluster["workflow_id"])
+
+    def test_unrelated_cluster_not_dispatchable_in_scoped_pass(self):
+        unrelated = self.make_cluster(
+            "obs:old", "unrelated stale helper", "agent:seed")
+        self.tools._defer(unrelated, "seed decision")
+        self.observe("obs:new", "new distinct signal", "agent:a")
+        model = ScriptedModel([
+            {"tool": "submit_decisions", "args": {
+                "batch_id": "scope-attack", "decisions": [{
+                    "ref": "old", "observation_ids": ["obs:old"],
+                    "action": "existing", "target": unrelated,
+                    "disposition": "dispatch",
+                    "title": "Investigate unrelated",
+                    "rationale": "try to launch unrelated work"}]},
+             "reason": "attempt out-of-scope dispatch"},
+            {"tool": "submit_decisions", "args": {
+                "batch_id": "scope-legit", "decisions": [{
+                    "ref": "new", "observation_ids": ["obs:new"],
+                    "action": "create", "summary": "new distinct signal",
+                    "disposition": "defer",
+                    "rationale": "weak singleton"}]},
+             "reason": "decide scoped work"},
+            {"tool": "finish", "args": {"summary": "done"},
+             "reason": "scoped work decided"},
+        ])
+        result = AgenticConsolidator(
+            self.store, model, workflow_system=self.workflow).run()
+        self.assertEqual(result["receipts"][0]["status"], "rejected")
+        self.assertIn("outside scoped decisions",
+                      result["receipts"][0]["error"])
+        self.assertEqual(self.workflow.created_count, 0)
+        self.assertIsNone(
+            self.store.get_cluster(unrelated)["workflow_id"])
+
+    def test_joining_new_evidence_makes_cluster_eligible(self):
+        cluster_id = self.make_cluster(
+            "obs:old", "legacy flag appears unread", "agent:seed")
+        self.tools._defer(cluster_id, "seed decision")
+        self.observe("obs:new", "legacy flag still unread", "agent:a")
+        self.tools.allowed_observation_ids = {"obs:new"}
+        self.tools.allowed_decision_cluster_ids = set()
+        out = self.tools.submit_decisions([{
+            "ref": "legacy", "observation_ids": ["obs:new"],
+            "action": "join", "target": cluster_id,
+            "disposition": "dispatch",
+            "title": "Investigate legacy flag",
+            "rationale": "new independent trace reinforces signal"}],
+            batch_id="join-eligible")
+        self.assertEqual(out["rejected"], 0)
+        self.assertEqual(self.workflow.created_count, 1)
+
+    def test_one_open_workflow_per_cluster_across_retries(self):
+        cluster_id = self.make_cluster()
+        first = self.dispatch_cluster(cluster_id)
+        self.assertEqual(first["decision"], "reserved")
+        for batch_id in ("again-1", "again-2"):
+            out = self.tools.submit_decisions([{
+                "ref": "legacy", "observation_ids": ["obs:1"],
+                "action": "existing", "target": cluster_id,
+                "disposition": "dispatch",
+                "title": "Investigate signal again",
+                "rationale": "duplicate attempt"}],
+                batch_id=batch_id)
+            self.assertEqual(out["receipts"][0]["status"], "applied")
+            self.assertEqual(out["receipts"][0]["decision"],
+                             "already_open")
+        self.assertEqual(self.workflow.created_count, 1)
+        self.assertEqual(
+            len(self.store.list_workflow_epochs(cluster_id)), 1)
+
+
 class AcceptanceFixtureTest(unittest.TestCase):
     def test_small_fixture_zero_semantic_search(self):
         report = small_fixture(scripted_factory, get_embedder("hash"))
@@ -1333,11 +1498,11 @@ class StructuredProducerTest(StoreTestCase):
                 external_link_id=flag_id)
             self.assertTrue(replay["already_inserted"])
         self.assertEqual(self.store.stats()["observations"], 3)
-        self.tools.defer(clusters["JK-1"], "rollout still ramping")
+        self.tools._defer(clusters["JK-1"], "rollout still ramping")
         self.dispatch_cluster(
             clusters["JK-2"], "Remove done_flag",
             "rollout complete")
-        self.tools.defer(clusters["JK-3"], "permanent kill switch")
+        self.tools._defer(clusters["JK-3"], "permanent kill switch")
         self.assertEqual(self.workflow.created_count, 1)
         self.assertEqual(
             self.store.get_observation_by_external_link(

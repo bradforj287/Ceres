@@ -60,6 +60,9 @@ Persistent playbook:
   unresolved. Unfinished observations stay unclustered for the next
   pass when a configured bound pauses the run.
 
+submit_decisions is your only write action. Every other tool is a
+read. Lower-level mutations are executor-internal and are not tools.
+
 Reply with exactly one JSON object per turn. For reads and finish:
 {"tool": "<tool name>", "args": {...}, "reason": "<why this tool now>"}
 
@@ -104,22 +107,13 @@ TOOL_SPECS = {
     "prior_workflow_outcomes": (
         "prior_workflow_outcomes(cluster_id) -> epochs/outcomes incl. "
         "expired/suppressed"),
-    "join_cluster": "join_cluster(observation_id, cluster_id, reason)",
-    "create_cluster": "create_cluster(observation_id, summary, reason)",
-    "update_summary": "update_summary(cluster_id, summary, reason)",
-    "dispatch": (
-        "dispatch(cluster_id, title, rationale) -> reserve epoch/key, "
-        "create workflow item if workflow system attached"),
-    "defer": "defer(cluster_id, reason) -> record deferral decision",
     "outstanding_work": (
         "outstanding_work(limit?) -> unclustered / awaiting-judgment / "
         "reserved-dispatch counts and compact items"),
     "submit_decisions": (
-        "submit_decisions(decisions, batch_id?) -> receipts; one "
-        "structured decision per issue (see playbook schema)"),
-    "apply_consolidation": (
-        "apply_consolidation(operations, batch_id?) -> receipts; "
-        "lower-level validated operations used by submit_decisions"),
+        "submit_decisions(decisions, batch_id?) -> receipts; the "
+        "only write tool; one structured decision per issue, one or "
+        "many per submission (see playbook schema)"),
     "finish": "finish(summary)",
 }
 
@@ -140,8 +134,10 @@ DECISION_SCHEMA = {
     },
 }
 
+# Executor-internal operation kinds.  These are not model-facing
+# tools; submit_decisions is the only write interface.
 OPERATION_KINDS = {
-    "create", "join", "update_summary", "dispatch", "defer",
+    "create", "join", "dispatch", "defer",
 }
 
 
@@ -205,8 +201,6 @@ def validate_operation_envelope(operations):
                 index=index)
         op = dict(raw)
         kind = op.get("kind") or op.get("type") or op.get("op")
-        kind = {"join_cluster": "join",
-                "create_cluster": "create"}.get(kind, kind)
         if kind not in OPERATION_KINDS:
             raise EnvelopeError(
                 f"operation {index}: unknown kind {kind!r}", index=index)
@@ -226,10 +220,10 @@ def validate_operation_envelope(operations):
             op["observations"] = _observation_ids(
                 op.get("observations") or op.get("observation_ids") or
                 op.get("observation_id") or op.get("observation"), index)
-        if kind in ("create", "update_summary"):
+        if kind == "create":
             op["summary"] = _require_text(
                 op.get("summary") or op.get("title"), "summary", index)
-        if kind in ("join", "update_summary", "dispatch", "defer"):
+        if kind in ("join", "dispatch", "defer"):
             target = (op.get("target") or op.get("cluster_id") or
                       op.get("cluster"))
             op["target"] = _require_text(target, "target", index)

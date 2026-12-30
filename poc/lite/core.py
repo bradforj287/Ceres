@@ -53,7 +53,7 @@ CREATE TABLE IF NOT EXISTS clusters(
   distinct_authors INTEGER NOT NULL DEFAULT 1,
   status TEXT NOT NULL DEFAULT 'open',
   decision_state TEXT NOT NULL DEFAULT 'awaiting',
-  decision_evidence_hash TEXT, decision_pending_since TEXT,
+  decision_pending_since TEXT,
   dispatch_decision TEXT, dispatch_decision_reason TEXT,
   dispatch_decided_at TEXT, dispatch_id TEXT,
   workflow_id TEXT, workflow_state TEXT, disposition TEXT,
@@ -61,7 +61,6 @@ CREATE TABLE IF NOT EXISTS clusters(
   dispatch_reserved_epoch INTEGER, dispatch_reserved_key TEXT,
   dispatch_reserved_at TEXT, cooldown_until TEXT, expires_at TEXT,
   next_review_at TEXT, outcome_at TEXT, outcome_reason TEXT,
-  drop_count INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS dispatches(
   id TEXT PRIMARY KEY, cluster_id TEXT NOT NULL,
@@ -677,12 +676,10 @@ class LiteStore:
             cluster_status = "completed"
             cooldown = _plus_days(
                 at, self.decay["completed_retention_days"])
-            drop_sql = "drop_count"
         else:
             cluster_status = "dropped"
             cooldown = _plus_days(
                 at, self.decay["dropped_cooldown_days"])
-            drop_sql = "drop_count + 1"
         self.db.execute(
             "UPDATE dispatches SET workflow_state='completed',"
             "disposition=?,outcome_reason=?,outcome_at=?,"
@@ -692,7 +689,7 @@ class LiteStore:
             "UPDATE clusters SET status=?,decision_state='decided',"
             "workflow_state='completed',disposition=?,"
             "outcome_reason=?,outcome_at=?,cooldown_until=?,"
-            f"drop_count={drop_sql},next_review_at=NULL,"
+            "next_review_at=NULL,"
             "updated_at=? WHERE id=?",
             (cluster_status, disposition, reason, at, cooldown, at,
              row["cluster_id"]))

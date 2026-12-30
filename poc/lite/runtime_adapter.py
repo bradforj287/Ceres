@@ -25,11 +25,10 @@ class ModelOutputError(ValueError):
     """Parse failure with category/offset for retry + diagnostics."""
 
     def __init__(self, message, *, category="invalid_structure",
-                 offset=None, line=None):
+                 offset=None):
         super().__init__(message)
         self.category = category
         self.offset = offset
-        self.line = line
 
     def correction(self):
         if self.category == "length":
@@ -109,44 +108,7 @@ class OpenAICompatibleAdapter:
         self.role = role
         self.calls = []
 
-    def config(self):
-        return {
-            "adapter": "openai-compatible",
-            "base_url": self.base_url,
-            "requested_model": self.model,
-            "requested_max_tokens": self.max_tokens,
-            "reasoning_effort": self.reasoning_effort,
-            "temperature": self.temperature,
-            "stop": self.stop,
-            "native_tools_requested": bool(self.tools),
-            "response_format_requested": bool(self.response_format),
-            "timeout_s": self.timeout_s,
-        }
 
-    def probe_serving_config(self):
-        """Best-effort /models probe; unknowns stay explicit."""
-        result = {**self.config(),
-                  "checkpoint": "unknown", "quantization": "unknown",
-                  "server": "unknown", "server_version": "unknown",
-                  "startup_options": "unknown",
-                  "context_capacity": "unknown",
-                  "effective_generation_limit": "unknown",
-                  "chat_template": "unknown",
-                  "tool_json_modes": "unknown"}
-        try:
-            with urllib.request.urlopen(
-                    self.base_url + "/models", timeout=10) as response:
-                data = json.load(response)
-            result["models_endpoint"] = data
-            models = data.get("data") or []
-            if models:
-                result["served_model_id"] = models[0].get("id")
-                result["context_capacity"] = (
-                    models[0].get("context_length") or
-                    models[0].get("max_model_len") or "unknown")
-        except Exception as exc:  # probe failure is evidence, not fatal
-            result["models_probe_error"] = f"{type(exc).__name__}: {exc}"
-        return result
 
     def __call__(self, prompt, max_tokens=None):
         requested = int(max_tokens or self.max_tokens)
@@ -243,20 +205,3 @@ class OpenAICompatibleAdapter:
         self.calls.append(diagnostic)
         return ModelResponse(text=text, diagnostics=diagnostic)
 
-    def totals(self):
-        return {
-            "calls": len(self.calls),
-            "prompt_tokens": sum(c.get("prompt_tokens") or 0
-                                 for c in self.calls),
-            "completion_tokens": sum(c.get("completion_tokens") or 0
-                                     for c in self.calls),
-            "total_tokens": sum(
-                (c.get("prompt_tokens") or 0) +
-                (c.get("completion_tokens") or 0) for c in self.calls),
-            "elapsed_s": round(sum(c.get("latency_s") or 0
-                                   for c in self.calls), 3),
-            "errors": sum(1 for c in self.calls if c.get("error")),
-            "finish_reasons": [c.get("finish_reason")
-                               for c in self.calls],
-            "max_tokens_per_call": self.max_tokens,
-        }

@@ -13,10 +13,15 @@ Current retained suite:
 python3 -m unittest poc.tests.test_ceres_lite
 ```
 
-50 tests cover schema/intake, external identity and atomicity,
+56 tests cover schema/intake, external identity and atomicity,
 clustering and ordinary opposing claims, exact identifier retrieval,
 dispatch/outcomes, batch receipts and recovery, contract/adapter
-malformed input, acceptance fixtures, and structured producers.
+malformed input, acceptance fixtures, structured producers, and the
+P0 guarantees: `submit_decisions` as the only model-facing write, a
+rejected two-observation operation leaving no partial change and
+completing exactly once on retry, expired/out-of-scope clusters
+being unable to dispatch, and one open workflow per cluster across
+retries.
 
 ## Disposition summary
 

@@ -100,7 +100,7 @@ def dispatch_cluster(store, dispatch_id, workflow_system,
     except ImportError:  # direct module import
         from agentic import ConsolidatorTools
     tools = ConsolidatorTools(store, workflow_system)
-    return tools.dispatch(
+    return tools._dispatch(
         row["cluster_id"], row["title"],
         rationale or row["rationale"] or
         "consolidator dispatch judgment",

@@ -58,6 +58,7 @@ class ConsolidatorTools:
         self.allowed_observation_ids = None
         self.allowed_decision_cluster_ids = None
         self.affected_cluster_ids = set()
+        self._txn_depth = 0
 
     # -- read tools ----------------------------------------------------
     def counts(self):
@@ -94,35 +95,24 @@ class ConsolidatorTools:
                 "dispatch_reserved_key IS NOT NULL"),
         }
 
-    def _evidence_hash(self, cluster_id):
-        ids = [r[0] for r in self.store.db.execute(
-            "SELECT id FROM observations WHERE cluster_id=? AND "
-            "status='active' ORDER BY id",
-            (cluster_id,))]
-        return hashlib.sha256(
-            "\n".join(ids).encode()).hexdigest()[:16]
-
     def _mark_awaiting(self, cluster_id):
         self.affected_cluster_ids.add(cluster_id)
         self.store.db.execute(
             "UPDATE clusters SET decision_state='awaiting',"
             "status=CASE WHEN status IN ('completed','dropped','expired') "
             "THEN 'open' ELSE status END,"
-            "decision_evidence_hash=?,"
             "decision_pending_since=COALESCE(decision_pending_since,?),"
             "dispatch_decision=NULL,dispatch_decision_reason=NULL,"
             "dispatch_decided_at=NULL WHERE id=? AND "
             "dispatch_reserved_key IS NULL AND "
             "(workflow_state IS NULL OR workflow_state='completed')",
-            (self._evidence_hash(cluster_id), self.store.now(),
-             cluster_id))
+            (self.store.now(), cluster_id))
 
     def _mark_decided(self, cluster_id, state="decided"):
         self.store.db.execute(
             "UPDATE clusters SET decision_state=?,"
-            "decision_evidence_hash=?,decision_pending_since=NULL "
-            "WHERE id=?",
-            (state, self._evidence_hash(cluster_id), cluster_id))
+            "decision_pending_since=NULL WHERE id=?",
+            (state, cluster_id))
 
     def _compact_summary(self, row, similarity=None, overlap=None):
         d = dict(row)
@@ -214,17 +204,6 @@ class ConsolidatorTools:
                 cid not in self.affected_cluster_ids:
             raise ValueError(
                 f"cluster {cluster_id} outside scoped decisions")
-
-    def _cluster_summary(self, row):
-        d = dict(row)
-        d.pop("embedding", None)
-        members = self.store.db.execute(
-            "SELECT id,author,created_at,status FROM observations "
-            "WHERE cluster_id=? ORDER BY created_at,id",
-            (d["id"],)).fetchall()
-        d["member_observation_ids"] = [m[0] for m in members]
-        d["authors"] = sorted({m[1] for m in members})
-        return d
 
     def list_cluster_summaries(self, status=None, limit=200,
                                cursor=None):
@@ -327,7 +306,18 @@ class ConsolidatorTools:
                 "events": self.store.list_cluster_history(c["id"])[-10:],
                 "events_total": len(self.store.list_cluster_history(c["id"]))}
 
-    # -- write tools (atomic, invariant-enforcing) ---------------------
+    # -- executor-internal mutations ----------------------------------
+    # submit_decisions is the only model-facing write.  The methods
+    # below are executor internals: they never appear in TOOL_SPECS,
+    # and call() rejects them as unknown tools.  Each logical
+    # operation and its receipt commit in one transaction (see
+    # _apply_operations); a rejected operation leaves no partial
+    # change.  Standalone calls (fixture seeding, reconciliation)
+    # commit their own unit of work.
+    def _commit_standalone(self):
+        if not self._txn_depth:
+            self.store.db.commit()
+
     def _refresh_cluster(self, cluster_id):
         rows = self.store.db.execute(
             "SELECT * FROM observations WHERE cluster_id=? "
@@ -342,7 +332,6 @@ class ConsolidatorTools:
                 days=self.store.decay["cluster_ttl_days"])).isoformat(
                     timespec="seconds")
         # Representative embedding = member centroid.
-        emb = None
         emb = centroid_blob([blob_to_vec(r["embedding"])
                              for r in active if r["embedding"]])
         self.store.db.execute(
@@ -353,105 +342,75 @@ class ConsolidatorTools:
             (len(active), len(authors), expires, emb, self.store.now(),
              cluster_id))
 
-    def join_cluster(self, observation_id, cluster_id, reason=""):
+    def _active_unclustered(self, observation_id):
         self._check_observation_scope(observation_id)
-        self.store.db.execute("BEGIN IMMEDIATE")
-        try:
-            o = self.store.db.execute(
-                "SELECT * FROM observations WHERE id=?",
-                (observation_id,)).fetchone()
-            resolved = self._resolve_cluster_id(cluster_id)
-            c = self.store.db.execute(
-                "SELECT * FROM clusters WHERE id=?",
-                (resolved,)).fetchone()
-            if not o or o["status"] != "active":
-                raise ValueError("observation not active")
-            if o["cluster_id"]:
-                raise ValueError(
-                    f"observation already clustered in {o['cluster_id']}")
-            if not c:
-                raise ValueError("no such cluster")
-            self.store.db.execute(
-                "UPDATE observations SET cluster_id=? WHERE id=?",
-                (c["id"], observation_id))
-            self._refresh_cluster(c["id"])
-            self._mark_awaiting(c["id"])
-            self.store._event("agentic-consolidator", "observation",
-                           observation_id, "joined_cluster",
-                           {"cluster_id": c["id"], "reason": reason})
-            self.store.db.commit()
-        except Exception:
-            self.store.db.rollback()
-            raise
+        o = self.store.db.execute(
+            "SELECT * FROM observations WHERE id=?",
+            (observation_id,)).fetchone()
+        if not o or o["status"] != "active":
+            raise ValueError(f"observation {observation_id} not active")
+        if o["cluster_id"]:
+            raise ValueError(
+                f"observation {observation_id} already clustered "
+                f"in {o['cluster_id']}")
+        return o
+
+    def _join_cluster(self, observation_id, cluster_id, reason=""):
+        self._active_unclustered(observation_id)
+        resolved = self._resolve_cluster_id(cluster_id)
+        c = self.store.db.execute(
+            "SELECT * FROM clusters WHERE id=?",
+            (resolved,)).fetchone()
+        if not c:
+            raise ValueError("no such cluster")
+        self.store.db.execute(
+            "UPDATE observations SET cluster_id=? WHERE id=?",
+            (c["id"], observation_id))
+        self._refresh_cluster(c["id"])
+        self._mark_awaiting(c["id"])
+        self.store._event("agentic-consolidator", "observation",
+                       observation_id, "joined_cluster",
+                       {"cluster_id": c["id"], "reason": reason})
+        self._commit_standalone()
         return self.inspect_cluster(c["id"])
 
-    def create_cluster(self, observation_id, summary, reason=""):
-        self._check_observation_scope(observation_id)
+    def _create_cluster(self, observation_id, summary, reason=""):
+        self._active_unclustered(observation_id)
         if not summary or not str(summary).strip():
-            raise ValueError("create_cluster requires summary")
-        self.store.db.execute("BEGIN IMMEDIATE")
-        try:
-            o = self.store.db.execute(
-                "SELECT * FROM observations WHERE id=?",
-                (observation_id,)).fetchone()
-            if not o or o["status"] != "active":
-                raise ValueError("observation not active")
-            if o["cluster_id"]:
-                raise ValueError(
-                    f"observation already clustered in {o['cluster_id']}")
-            cid = "cluster:" + str(uuid.uuid4())
-            guid = str(uuid.uuid4())
-            expires = (datetime.fromisoformat(
-                self.store.now().replace("Z", "+00:00")) + timedelta(
-                    days=self.store.decay["cluster_ttl_days"])).isoformat(
-                        timespec="seconds")
-            self.store.db.execute(
-                "INSERT INTO clusters(id,representative_text,embedding,"
-                "embedding_model,reinforcement,distinct_authors,"
-                "status,expires_at,created_at,updated_at,guid) "
-                "VALUES(?,?,?,?,1,1,'open',?,?,?,?)",
-                (cid, summary, self.store._embed(summary),
-                 self.store.embedder.name, expires,
-                 self.store.now(), self.store.now(), guid))
-            self.store.db.execute(
-                "UPDATE observations SET cluster_id=? WHERE id=?",
-                (cid, observation_id))
-            self._refresh_cluster(cid)
-            self._mark_awaiting(cid)
-            self.store._event("agentic-consolidator", "cluster", cid,
-                           "created", {"observation_id": observation_id,
-                                       "summary": summary,
-                                       "reason": reason})
-            self.store.db.commit()
-        except Exception:
-            self.store.db.rollback()
-            raise
+            raise ValueError("create requires summary")
+        cid = "cluster:" + str(uuid.uuid4())
+        guid = str(uuid.uuid4())
+        expires = (datetime.fromisoformat(
+            self.store.now().replace("Z", "+00:00")) + timedelta(
+                days=self.store.decay["cluster_ttl_days"])).isoformat(
+                    timespec="seconds")
+        self.store.db.execute(
+            "INSERT INTO clusters(id,representative_text,embedding,"
+            "embedding_model,reinforcement,distinct_authors,"
+            "status,expires_at,created_at,updated_at,guid) "
+            "VALUES(?,?,?,?,1,1,'open',?,?,?,?)",
+            (cid, summary, self.store._embed(summary),
+             self.store.embedder.name, expires,
+             self.store.now(), self.store.now(), guid))
+        self.store.db.execute(
+            "UPDATE observations SET cluster_id=? WHERE id=?",
+            (cid, observation_id))
+        self._refresh_cluster(cid)
+        self._mark_awaiting(cid)
+        self.store._event("agentic-consolidator", "cluster", cid,
+                       "created", {"observation_id": observation_id,
+                                   "summary": summary,
+                                   "reason": reason})
+        self._commit_standalone()
         return self.inspect_cluster(cid)
 
-    def update_summary(self, cluster_id, summary, reason=""):
-        c = self.store.get_cluster(self._resolve_cluster_id(cluster_id))
-        if not c:
-            return {"error": f"no cluster {cluster_id}"}
-        self.store.db.execute(
-            "UPDATE clusters SET representative_text=?,embedding=?,"
-            "embedding_model=?,updated_at=? WHERE id=?",
-            (summary, self.store._embed(summary), self.store.embedder.name,
-             self.store.now(), c["id"]))
-        self.affected_cluster_ids.add(c["id"])
-        self.store._event("agentic-consolidator", "cluster", c["id"],
-                       "summary_updated", {"summary": summary,
-                                           "reason": reason})
-        self.store.db.commit()
-        return self.inspect_cluster(c["id"])
-
-    def defer(self, cluster_id, reason):
+    def _defer(self, cluster_id, reason):
         if not reason or not str(reason).strip():
             return {"error": "defer requires a specific reason"}
         self._check_decision_scope(cluster_id)
         c = self.store.get_cluster(self._resolve_cluster_id(cluster_id))
         if not c:
             return {"error": f"no cluster {cluster_id}"}
-        self.affected_cluster_ids.add(c["id"])
         self.store.db.execute(
             "UPDATE clusters SET dispatch_decision='defer',"
             "dispatch_decision_reason=?,dispatch_decided_at=?,"
@@ -460,108 +419,116 @@ class ConsolidatorTools:
         self._mark_decided(c["id"], "decided")
         self.store._event("agentic-consolidator", "cluster", c["id"],
                        "dispatch_deferred", {"reason": reason})
-        self.store.db.commit()
+        self._commit_standalone()
         return {"cluster_id": c["id"], "decision": "defer",
                 "reason": reason}
 
-    def reserve_dispatch(self, cluster_id, title, rationale):
-        """Cluster owns dispatch retries.
+    def _reserve_dispatch(self, cluster_id, title, rationale):
+        """Reserve a dispatch epoch for an eligible cluster.
 
-        Atomically reserve epoch + idempotency key on the cluster
-        BEFORE any remote workflow call.  Reuse the reservation after
-        restart/crash.  Duplicate dispatch attempts cannot create
-        two workflows: reservation/open state lives on the cluster.
+        Cluster owns dispatch retries: epoch + idempotency key are
+        reserved on the cluster BEFORE any remote workflow call and
+        reused after restart/crash, so retries cannot create two
+        workflows.  Eligibility is enforced here, at dispatch time:
+        scope, expiry, cooldown, post-outcome recurrence, and one
+        open workflow per cluster.  Ineligible clusters get an error
+        result and no reservation.
         """
         if not rationale or not str(rationale).strip():
             return {"error": "dispatch requires specific rationale"}
         self._check_decision_scope(cluster_id)
-        self.store.db.execute("BEGIN IMMEDIATE")
-        try:
-            resolved = self._resolve_cluster_id(cluster_id)
-            c = self.store.db.execute(
-                "SELECT * FROM clusters WHERE id=?",
-                (resolved,)).fetchone()
-            if not c:
-                raise ValueError("no such cluster")
-            c = dict(c)
-            if c["workflow_state"] in ("open", "not_yet") and \
-                    c["workflow_id"]:
-                self.store.db.commit()
-                return {"cluster_id": c["id"], "decision": "already_open",
-                        "workflow_id": c["workflow_id"],
-                        "epoch": c["dispatch_epoch"],
-                        "idempotency_key": c["idempotency_key"]}
-            if c["dispatch_reserved_key"]:
-                # Crash/restart reuse: same epoch/key/dispatch.
-                dispatch_id = c["dispatch_id"]
-                self.store.db.commit()
-                return {"cluster_id": c["id"], "decision": "reserved",
-                        "dispatch_id": dispatch_id,
-                        "epoch": c["dispatch_reserved_epoch"],
-                        "idempotency_key": c["dispatch_reserved_key"],
-                        "reused_reservation": True}
-            if c["cooldown_until"] and self.store.now() < c["cooldown_until"]:
-                self.store.db.commit()
-                return {"cluster_id": c["id"], "decision": "cooldown",
-                        "cooldown_until": c["cooldown_until"],
-                        "error": "cluster in cooldown"}
-            if c["workflow_state"] == "completed" and \
-                    c["outcome_at"]:
-                new_obs = self.store.db.execute(
-                    "SELECT COUNT(*) FROM observations WHERE "
-                    "cluster_id=? AND created_at>?",
-                    (c["id"], c["outcome_at"])).fetchone()[0]
-                need = self.store.decay["recurrence_new_observations"] \
-                    if c["disposition"] == "done" else 1
-                if new_obs < need:
-                    self.store.db.commit()
-                    return {"cluster_id": c["id"],
-                            "decision": "insufficient_recurrence",
-                            "new_observations_since_outcome": new_obs,
-                            "needed": need,
-                            "error": "not enough post-outcome evidence"}
-            epoch = int(c["dispatch_epoch"] or 0) + 1
-            guid = c["guid"] or c["id"]
-            key = f"cluster:{guid}:epoch:{epoch}"
-            dispatch_id = f"dispatch:{guid}:epoch:{epoch}"
-            members = [r[0] for r in self.store.db.execute(
-                "SELECT id FROM observations WHERE cluster_id=? AND "
-                "status='active' ORDER BY created_at,id", (c["id"],))]
-            self.store.db.execute(
-                "INSERT INTO dispatches(id,cluster_id,epoch,"
-                "idempotency_key,title,rationale,"
-                "observation_ids_json,workflow_state,reserved_at,"
-                "created_at,updated_at) "
-                "VALUES(?,?,?,?,?,?,?,'reserved',?,?,?)",
-                (dispatch_id, c["id"], epoch, key, title, rationale,
-                 json.dumps(members), self.store.now(),
-                 self.store.now(), self.store.now()))
-            self.affected_cluster_ids.add(c["id"])
-            self.store.db.execute(
-                "UPDATE clusters SET decision_state='reserved',"
-                "dispatch_id=?,dispatch_reserved_epoch=?,"
-                "dispatch_reserved_key=?,dispatch_reserved_at=?,"
-                "dispatch_decision='dispatch',"
-                "dispatch_decision_reason=?,dispatch_decided_at=?,"
-                "updated_at=? WHERE id=?",
-                (dispatch_id, epoch, key, self.store.now(), rationale,
-                 self.store.now(), self.store.now(), c["id"]))
-            self.store._event("agentic-consolidator", "cluster", c["id"],
-                           "dispatch_reserved",
-                           {"dispatch_id": dispatch_id, "epoch": epoch,
-                            "idempotency_key": key,
-                            "rationale": rationale})
-            self.store.db.commit()
+        resolved = self._resolve_cluster_id(cluster_id)
+        c = self.store.db.execute(
+            "SELECT * FROM clusters WHERE id=?",
+            (resolved,)).fetchone()
+        if not c:
+            raise ValueError("no such cluster")
+        c = dict(c)
+        if c["workflow_state"] in ("open", "not_yet"):
+            return {"cluster_id": c["id"], "decision": "already_open",
+                    "workflow_id": c["workflow_id"],
+                    "epoch": c["dispatch_epoch"],
+                    "idempotency_key": c["idempotency_key"]}
+        if c["dispatch_reserved_key"]:
+            # Crash/restart reuse: same epoch/key/dispatch.
             return {"cluster_id": c["id"], "decision": "reserved",
-                    "dispatch_id": dispatch_id, "epoch": epoch,
-                    "idempotency_key": key, "reused_reservation": False}
-        except Exception:
-            self.store.db.rollback()
-            raise
+                    "dispatch_id": c["dispatch_id"],
+                    "epoch": c["dispatch_reserved_epoch"],
+                    "idempotency_key": c["dispatch_reserved_key"],
+                    "reused_reservation": True}
+        open_dispatch = self.store.db.execute(
+            "SELECT id,workflow_id FROM dispatches WHERE cluster_id=? "
+            "AND workflow_state IN ('reserved','open','not_yet') "
+            "ORDER BY epoch LIMIT 1", (c["id"],)).fetchone()
+        if open_dispatch:
+            return {"cluster_id": c["id"], "decision": "already_open",
+                    "workflow_id": open_dispatch["workflow_id"],
+                    "dispatch_id": open_dispatch["id"]}
+        if c["status"] == "expired" or (
+                c["status"] == "open" and c["expires_at"]
+                and c["expires_at"] < self.store.now()):
+            return {"cluster_id": c["id"], "decision": "expired",
+                    "expires_at": c["expires_at"],
+                    "error": "cluster expired; new evidence must "
+                             "reinforce it before dispatch"}
+        if c["cooldown_until"] and self.store.now() < c["cooldown_until"]:
+            return {"cluster_id": c["id"], "decision": "cooldown",
+                    "cooldown_until": c["cooldown_until"],
+                    "error": "cluster in cooldown"}
+        if c["workflow_state"] == "completed" and c["outcome_at"]:
+            new_obs = self.store.db.execute(
+                "SELECT COUNT(*) FROM observations WHERE "
+                "cluster_id=? AND created_at>?",
+                (c["id"], c["outcome_at"])).fetchone()[0]
+            need = self.store.decay["recurrence_new_observations"] \
+                if c["disposition"] == "done" else 1
+            if new_obs < need:
+                return {"cluster_id": c["id"],
+                        "decision": "insufficient_recurrence",
+                        "new_observations_since_outcome": new_obs,
+                        "needed": need,
+                        "error": "not enough post-outcome evidence"}
+        epoch = int(c["dispatch_epoch"] or 0) + 1
+        guid = c["guid"] or c["id"]
+        key = f"cluster:{guid}:epoch:{epoch}"
+        dispatch_id = f"dispatch:{guid}:epoch:{epoch}"
+        members = [r[0] for r in self.store.db.execute(
+            "SELECT id FROM observations WHERE cluster_id=? AND "
+            "status='active' ORDER BY created_at,id", (c["id"],))]
+        if not members:
+            return {"cluster_id": c["id"], "decision": "empty",
+                    "error": "cluster has no active observations"}
+        self.store.db.execute(
+            "INSERT INTO dispatches(id,cluster_id,epoch,"
+            "idempotency_key,title,rationale,"
+            "observation_ids_json,workflow_state,reserved_at,"
+            "created_at,updated_at) "
+            "VALUES(?,?,?,?,?,?,?,'reserved',?,?,?)",
+            (dispatch_id, c["id"], epoch, key, title, rationale,
+             json.dumps(members), self.store.now(),
+             self.store.now(), self.store.now()))
+        self.store.db.execute(
+            "UPDATE clusters SET decision_state='reserved',"
+            "dispatch_id=?,dispatch_reserved_epoch=?,"
+            "dispatch_reserved_key=?,dispatch_reserved_at=?,"
+            "dispatch_decision='dispatch',"
+            "dispatch_decision_reason=?,dispatch_decided_at=?,"
+            "updated_at=? WHERE id=?",
+            (dispatch_id, epoch, key, self.store.now(), rationale,
+             self.store.now(), self.store.now(), c["id"]))
+        self.store._event("agentic-consolidator", "cluster", c["id"],
+                       "dispatch_reserved",
+                       {"dispatch_id": dispatch_id, "epoch": epoch,
+                        "idempotency_key": key,
+                        "rationale": rationale})
+        self._commit_standalone()
+        return {"cluster_id": c["id"], "decision": "reserved",
+                "dispatch_id": dispatch_id, "epoch": epoch,
+                "idempotency_key": key, "reused_reservation": False}
 
-    def dispatch(self, cluster_id, title, rationale,
-                 after_remote_create=None):
-        reserved = self.reserve_dispatch(cluster_id, title, rationale)
+    def _dispatch(self, cluster_id, title, rationale,
+                  after_remote_create=None):
+        reserved = self._reserve_dispatch(cluster_id, title, rationale)
         if reserved.get("error") or \
                 reserved.get("decision") == "already_open":
             return reserved
@@ -580,24 +547,28 @@ class ConsolidatorTools:
         ok = self.store.record_dispatch(
             dispatch_id, created["workflow_id"])
         self._mark_decided(reserved["cluster_id"], "dispatched")
-        self.store.db.commit()
+        self._commit_standalone()
         return {**reserved, "client_id": reserved["idempotency_key"],
                 "dispatched": ok,
                 "workflow_id": created["workflow_id"],
                 "idempotent_replay": created.get("idempotent_replay"),
                 "payload": payload}
 
-    # -- batch action --------------------------------------------------
-    def apply_consolidation(self, operations, batch_id=None,
-                            after_remote_create=None):
-        """Apply several independent decisions from one model turn.
+    # -- operation executor (internal; submit_decisions is the API) ---
+    def _apply_operations(self, operations, batch_id=None,
+                          after_remote_create=None):
+        """Apply validated operations from one decision submission.
 
-        Local refs resolve to durable cluster IDs.  Each operation has
-        a stable receipt identity; duplicate submission returns
-        already_applied and never replays a side effect.  Invalid
-        operations are rejected, dependents of a failed create are
-        rejected, independent accepted operations persist.  Dispatch
-        reservations commit locally before any external workflow call.
+        Local refs resolve to durable cluster IDs.  Each logical
+        operation and its receipt commit together in one transaction:
+        a rejected operation leaves no partial change (a failed
+        two-observation create assigns neither observation), and a
+        restart/retry of the same batch completes rejected or pending
+        work exactly once.  Applied operations return
+        already_applied and never replay a side effect.  Dependents
+        of a failed create are rejected; independent operations
+        persist.  Dispatch reservations commit locally before any
+        external workflow call.
         """
         try:
             operations = validate_operation_envelope(operations)
@@ -622,6 +593,8 @@ class ConsolidatorTools:
                 sort_keys=True, default=str).encode()).hexdigest()[:24]
 
         def save_receipt(receipt, op):
+            # Caller owns the transaction: receipt commits together
+            # with the operation it describes.
             self.store.db.execute(
                 "INSERT INTO consolidation_operations(op_id,batch_id,"
                 "op_index,kind,payload_json,status,result_json,"
@@ -634,45 +607,26 @@ class ConsolidatorTools:
                  receipt["status"],
                  json.dumps(receipt, default=str),
                  self.store.now(), self.store.now()))
-            self.store.db.commit()
 
         def resolve_target(op):
-            target = op.get("target") or op.get("cluster_id") or \
-                op.get("cluster")
+            target = op.get("target")
             if target in refs:
                 return refs[target]
             if target in failed_refs:
                 raise ValueError(f"dependent on failed ref {target}")
             return self._resolve_cluster_id(target)
 
-        def observations_of(op):
-            obs = op.get("observations") or op.get("observation_ids") or \
-                op.get("observation_id") or op.get("observation")
-            if isinstance(obs, str):
-                return [obs]
-            return list(obs or [])
-
         def validate_observations(obs_ids):
             if not obs_ids:
                 raise ValueError("operation requires observation(s)")
             for oid in obs_ids:
-                self._check_observation_scope(oid)
                 if oid in assigned_in_batch:
                     raise ValueError(
                         f"observation {oid} assigned twice in batch")
-                row = self.store.db.execute(
-                    "SELECT status,cluster_id FROM observations "
-                    "WHERE id=?", (oid,)).fetchone()
-                if not row or row[0] != "active":
-                    raise ValueError(f"observation {oid} not active")
-                if row[1]:
-                    raise ValueError(
-                        f"observation {oid} already clustered in {row[1]}")
+                self._active_unclustered(oid)
 
         for index, op in enumerate(operations):
-            kind = op.get("kind") or op.get("type") or op.get("op")
-            kind = {"join_cluster": "join", "create_cluster": "create"}.get(
-                kind, kind)
+            kind = op["kind"]
             op_id = op_identity(index, op)
             receipt = {"op_id": op_id, "batch_id": batch_id,
                        "index": index, "kind": kind,
@@ -687,106 +641,121 @@ class ConsolidatorTools:
                 receipt["status"] = "already_applied"
                 if receipt.get("cluster_id") and op.get("ref"):
                     refs[op["ref"]] = receipt["cluster_id"]
-                for oid in observations_of(op):
+                for oid in op.get("observations") or []:
                     assigned_in_batch[oid] = receipt.get("cluster_id")
                 receipts.append(receipt)
                 continue
-            if existing and existing[0] == "rejected":
+            if existing and existing[0] == "pending" and \
+                    kind == "dispatch":
+                # Reservation committed in an earlier attempt; only
+                # the external phase remains.  Reuse the same
+                # epoch/key so retry cannot duplicate the workflow.
                 prior = _loads(existing[1], {})
                 receipt.update(prior)
-                receipt["status"] = "rejected"
-                if op.get("ref"):
-                    failed_refs.add(op["ref"])
+                receipt["status"] = "pending"
                 receipts.append(receipt)
+                external_dispatches.append(
+                    (len(receipts) - 1, receipt["cluster_id"],
+                     op["title"], op["reason"]))
                 continue
+            # New, previously rejected, or pending non-dispatch work:
+            # (re-)execute atomically.  A rejected operation left no
+            # partial change, so retrying it is safe.
+            affected_before = set(self.affected_cluster_ids)
             try:
-                reason = op.get("reason") or op.get("rationale") or ""
-                if kind in ("create", "join", "update_summary",
-                            "dispatch", "defer") and \
-                        not str(reason).strip():
-                    raise ValueError(f"{kind} requires a specific reason")
-                if kind == "create":
-                    obs_ids = observations_of(op)
-                    validate_observations(obs_ids)
-                    summary = op.get("summary") or op.get("title")
-                    if not summary:
-                        raise ValueError("create requires summary")
-                    created = self.create_cluster(
-                        obs_ids[0], summary, reason)
-                    cid = created["id"]
-                    for oid in obs_ids[1:]:
-                        self.join_cluster(oid, cid, reason)
-                    if op.get("ref"):
-                        refs[op["ref"]] = cid
-                    for oid in obs_ids:
-                        assigned_in_batch[oid] = cid
-                    receipt.update(status="applied", cluster_id=cid,
-                                   observation_ids=obs_ids)
-                elif kind == "join":
-                    obs_ids = observations_of(op)
-                    validate_observations(obs_ids)
-                    cid = resolve_target(op)
-                    if not cid:
-                        raise ValueError("join requires target")
-                    for oid in obs_ids:
-                        joined = self.join_cluster(oid, cid, reason)
-                        cid = joined["id"]
-                    for oid in obs_ids:
-                        assigned_in_batch[oid] = cid
-                    receipt.update(status="applied", cluster_id=cid,
-                                   observation_ids=obs_ids)
-                elif kind == "update_summary":
-                    cid = resolve_target(op)
-                    out = self.update_summary(
-                        cid, op.get("summary") or "", reason)
-                    if out.get("error"):
-                        raise ValueError(out["error"])
-                    receipt.update(status="applied", cluster_id=out["id"])
-                elif kind == "defer":
-                    cid = resolve_target(op)
-                    out = self.defer(cid, reason)
-                    if out.get("error"):
-                        raise ValueError(out["error"])
-                    receipt.update(status="applied",
-                                   cluster_id=out["cluster_id"],
-                                   decision="defer", reason=reason)
-                elif kind == "dispatch":
-                    cid = resolve_target(op)
-                    title = op.get("title") or \
-                        "Investigate maintenance signal"
-                    # Local phase only: reserve epoch/key atomically.
-                    reserved = self.reserve_dispatch(cid, title, reason)
-                    if reserved.get("error"):
-                        raise ValueError(reserved["error"])
-                    receipt.update(
-                        status="pending",
-                        cluster_id=reserved["cluster_id"],
-                        decision=reserved.get("decision"),
-                        dispatch_id=reserved.get("dispatch_id"),
-                        epoch=reserved.get("epoch"),
-                        idempotency_key=reserved.get("idempotency_key"),
-                        workflow_id=reserved.get("workflow_id"),
-                        reason=reason)
-                    if reserved.get("decision") == "already_open":
-                        receipt["status"] = "applied"
-                    else:
-                        external_dispatches.append(
-                            (len(receipts), reserved["cluster_id"],
-                             title, reason))
-                else:
-                    raise ValueError(f"unknown operation kind {kind!r}")
+                self.store.db.execute("BEGIN IMMEDIATE")
+                self._txn_depth += 1
+                try:
+                    reason = op["reason"]
+                    if kind == "create":
+                        obs_ids = op["observations"]
+                        validate_observations(obs_ids)
+                        created = self._create_cluster(
+                            obs_ids[0], op["summary"], reason)
+                        cid = created["id"]
+                        for oid in obs_ids[1:]:
+                            self._join_cluster(oid, cid, reason)
+                        receipt.update(status="applied", cluster_id=cid,
+                                       observation_ids=obs_ids)
+                    elif kind == "join":
+                        obs_ids = op["observations"]
+                        validate_observations(obs_ids)
+                        cid = resolve_target(op)
+                        if not cid:
+                            raise ValueError("join requires target")
+                        for oid in obs_ids:
+                            cid = self._join_cluster(
+                                oid, cid, reason)["id"]
+                        receipt.update(status="applied", cluster_id=cid,
+                                       observation_ids=obs_ids)
+                    elif kind == "defer":
+                        out = self._defer(resolve_target(op), reason)
+                        if out.get("error"):
+                            raise ValueError(out["error"])
+                        receipt.update(status="applied",
+                                       cluster_id=out["cluster_id"],
+                                       decision="defer", reason=reason)
+                    elif kind == "dispatch":
+                        cid = resolve_target(op)
+                        # Local phase only: reserve epoch/key and the
+                        # pending receipt in this same transaction.
+                        reserved = self._reserve_dispatch(
+                            cid, op["title"], reason)
+                        if reserved.get("error"):
+                            raise ValueError(reserved["error"])
+                        receipt.update(
+                            status="pending",
+                            cluster_id=reserved["cluster_id"],
+                            decision=reserved.get("decision"),
+                            dispatch_id=reserved.get("dispatch_id"),
+                            epoch=reserved.get("epoch"),
+                            idempotency_key=reserved.get(
+                                "idempotency_key"),
+                            workflow_id=reserved.get("workflow_id"),
+                            reason=reason)
+                        if reserved.get("decision") == "already_open":
+                            receipt["status"] = "applied"
+                    else:  # pragma: no cover - envelope gate
+                        raise ValueError(
+                            f"unknown operation kind {kind!r}")
+                    save_receipt(receipt, op)
+                    self.store.db.commit()
+                except Exception:
+                    self.store.db.rollback()
+                    raise
+                finally:
+                    self._txn_depth -= 1
             except Exception as e:
+                # No partial change survived the rollback; record the
+                # rejection on its own so retry state is durable.
+                self.affected_cluster_ids = affected_before
                 receipt.update(status="rejected", error=str(e))
                 if op.get("ref"):
                     failed_refs.add(op["ref"])
+                self.store.db.execute("BEGIN IMMEDIATE")
+                try:
+                    save_receipt(receipt, op)
+                    self.store.db.commit()
+                except Exception:
+                    self.store.db.rollback()
+                    raise
+                receipts.append(receipt)
+                continue
+            if op.get("ref") and receipt.get("cluster_id"):
+                refs[op["ref"]] = receipt["cluster_id"]
+            for oid in op.get("observations") or []:
+                assigned_in_batch[oid] = receipt.get("cluster_id")
             receipts.append(receipt)
-            save_receipt(receipt, op)
+            if kind == "dispatch" and receipt["status"] == "pending":
+                external_dispatches.append(
+                    (len(receipts) - 1, receipt["cluster_id"],
+                     op["title"], op["reason"]))
 
         # External phase: all local assignments/reservations committed.
         for receipt_index, cid, title, reason in external_dispatches:
             receipt = receipts[receipt_index]
             try:
-                out = self.dispatch(
+                out = self._dispatch(
                     cid, title, reason,
                     after_remote_create=after_remote_create)
                 if out.get("error"):
@@ -797,6 +766,10 @@ class ConsolidatorTools:
                                    decision="dispatch",
                                    idempotent_replay=out.get(
                                        "idempotent_replay"))
+                elif out.get("decision") == "already_open":
+                    receipt.update(status="applied",
+                                   decision="already_open",
+                                   workflow_id=out.get("workflow_id"))
                 else:
                     receipt.update(status="pending",
                                    decision="reserved",
@@ -806,7 +779,13 @@ class ConsolidatorTools:
                 # the same epoch/key.  Never a duplicate workflow.
                 receipt.update(status="pending",
                                error=f"{type(e).__name__}: {e}")
-            save_receipt(receipt, operations[receipt_index])
+            self.store.db.execute("BEGIN IMMEDIATE")
+            try:
+                save_receipt(receipt, operations[receipt_index])
+                self.store.db.commit()
+            except Exception:
+                self.store.db.rollback()
+                raise
 
         return {"batch_id": batch_id, "receipts": receipts,
                 "refs": refs,
@@ -825,7 +804,7 @@ class ConsolidatorTools:
         Translates one decision per issue to validated core
         operations.  Structural errors reject the whole envelope
         before mutation; semantic failures retain per-operation
-        receipts and dependency handling in apply_consolidation.
+        receipts and dependency handling in the executor.
         """
         try:
             operations, unresolved = decisions_to_operations(decisions)
@@ -836,7 +815,7 @@ class ConsolidatorTools:
                     "unresolved": unresolved, "applied": 0,
                     "already_applied": 0, "rejected": 0, "pending": 0,
                     "outstanding": self.outstanding_counts()}
-        result = self.apply_consolidation(
+        result = self._apply_operations(
             operations, batch_id=batch_id,
             after_remote_create=after_remote_create)
         result["unresolved"] = unresolved
@@ -957,7 +936,7 @@ class AgenticConsolidator:
             saved = self.tools.allowed_decision_cluster_ids
             self.tools.allowed_decision_cluster_ids = None
             try:
-                out = self.tools.dispatch(row["id"], title, rationale)
+                out = self.tools._dispatch(row["id"], title, rationale)
             except Exception as e:
                 out = {"cluster_id": row["id"], "error": str(e)}
             finally:
@@ -1116,6 +1095,7 @@ class AgenticConsolidator:
         read_tools = {"counts", "list_cluster_summaries",
                       "search_meaning", "search_keyword",
                       "inspect_cluster", "inspect_observation",
+                      "search_identifier",
                       "prior_workflow_outcomes", "outstanding_work"}
 
         while True:
@@ -1255,9 +1235,6 @@ class AgenticConsolidator:
             if tool == "submit_decisions":
                 diagnostic["operation_count"] = len(
                     args.get("decisions") or [])
-            elif tool == "apply_consolidation":
-                diagnostic["operation_count"] = len(
-                    args.get("operations") or [])
             else:
                 diagnostic["operation_count"] = 1 if tool else 0
 

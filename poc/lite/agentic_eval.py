@@ -33,10 +33,16 @@ from lite.agentic import ConsolidatorTools  # noqa: E402
 
 
 def seed_cluster(store, tools, oid, text, author, summary):
+    # Fixture seeding goes through the same single write path the
+    # model uses: submit_decisions.
     store.observe(oid, text, author)
-    created = tools.create_cluster(oid, summary, "seed fixture")
-    tools.defer(created["id"], "seed fixture: pre-existing decision")
-    return created["id"]
+    out = tools.submit_decisions([{
+        "ref": "seed", "observation_ids": [oid], "action": "create",
+        "summary": summary, "disposition": "defer",
+        "rationale": "seed fixture: pre-existing decision"}],
+        batch_id=f"seed-{oid}")
+    assert out["rejected"] == 0, out
+    return out["receipts"][0]["cluster_id"]
 
 
 def small_fixture(model_factory, embedder):
@@ -96,12 +102,18 @@ def large_fixture(model_factory, embedder, n_noise=60):
         store, tools, "seed:weak-0",
         "the settings page icon is slightly misaligned",
         "agent:seed", "settings icon slightly misaligned")
+    weak_ids = []
     for i in range(1, 6):
         oid = f"seed:weak-{i}"
+        weak_ids.append(oid)
         store.observe(oid, f"settings icon alignment looks off by a "
                         f"pixel (report {i})", f"agent:weak-{i}")
-        tools.join_cluster(oid, weak, "seed repeated weak signal")
-    tools.defer(weak, "seed fixture: weak signal previously deferred")
+    out = tools.submit_decisions([{
+        "ref": "weak-seed", "observation_ids": weak_ids,
+        "action": "join", "target": weak, "disposition": "defer",
+        "rationale": "seed fixture: weak signal previously deferred"}],
+        batch_id="seed-weak-joins")
+    assert out["rejected"] == 0, out
     # Make the buried match deterministically absent from the first
     # prepared summary page (same-timestamp UUID order is random):
     # retrieval, not luck, must locate it.  Weak stays recent.
@@ -181,10 +193,10 @@ def scripted_factory(name, ids):
              "reason": "batch complete"},
         ])
     buried, weak = ids["buried"], ids["weak"]
-    # Singleton cluster ID is created by the agent; dispatch/defer of
-    # known clusters first, then create singleton and finish.  The
-    # scripted dispatch of the singleton uses a dynamic model below.
-    actions = [
+    # Reads first (agent-chosen retrieval), then every write in one
+    # submit_decisions submission: join/create plus dispatch/defer
+    # per issue.  There is no other model-facing write.
+    return ScriptedModel([
         {"tool": "counts", "args": {},
          "reason": "assess volume before choosing retrieval"},
         {"tool": "search_meaning",
@@ -192,88 +204,34 @@ def scripted_factory(name, ids):
          "reason": "too many summaries; locate buried match by meaning"},
         {"tool": "inspect_cluster", "args": {"cluster_id": buried},
          "reason": "verify original traces before joining"},
-        {"tool": "join_cluster",
-         "args": {"observation_id": "obs:buried",
-                  "cluster_id": buried,
-                  "reason": "same silent-drop issue, agreeing"},
-         "reason": "buried paraphrase found"},
-        {"tool": "create_cluster",
-         "args": {"observation_id": "obs:opposing",
-                  "summary": "retry-queue dropping on disk full is "
-                             "intentional backpressure",
-                  "reason": "opposing claim; ordinary separate cluster"},
-         "reason": "opposing claim must not merge"},
-        {"tool": "create_cluster",
-         "args": {"observation_id": "obs:singleton",
-                  "summary": "revoked auth tokens never expire",
-                  "reason": "new high-impact issue"},
-         "reason": "singleton, severe"},
-        {"tool": "join_cluster",
-         "args": {"observation_id": "obs:weak-new",
-                  "cluster_id": weak,
-                  "reason": "another repeat of cosmetic alignment"},
-         "reason": "same weak issue, agreeing"},
         {"tool": "submit_decisions",
          "args": {"batch_id": "large-fixture-decisions", "decisions": [
              {"ref": "buried", "observation_ids": ["obs:buried"],
-              "action": "existing", "target": buried,
+              "action": "join", "target": buried,
               "disposition": "dispatch",
               "title": "Investigate retry queue silent drops",
               "rationale": "independent traces agree jobs vanish on disk full"},
-             {"ref": "weak", "observation_ids": ["obs:weak-new"],
-              "action": "existing", "target": weak,
+             {"ref": "opposing", "observation_ids": ["obs:opposing"],
+              "action": "create",
+              "summary": "retry-queue dropping on disk full is "
+                         "intentional backpressure",
               "disposition": "defer",
-              "rationale": "six reports but cosmetic one-pixel alignment; repeated weak signal does not merit a slot"},
+              "rationale": "opposing intentional-backpressure claim kept in a separate ordinary cluster; no dispatch until investigators resolve"},
+             {"ref": "singleton", "observation_ids": ["obs:singleton"],
+              "action": "create",
+              "summary": "revoked auth tokens never expire",
+              "disposition": "dispatch",
+              "title": "Investigate revoked-token expiry",
+              "rationale": "single observation but security-critical: revoked sessions valid indefinitely"},
+             {"ref": "weak", "observation_ids": ["obs:weak-new"],
+              "action": "join", "target": weak,
+              "disposition": "defer",
+              "rationale": "seven reports but cosmetic one-pixel alignment; repeated weak signal does not merit a slot"},
          ]},
-         "reason": "batch straightforward dispatch/defer decisions"},
-    ]
-
-    class DynamicScript(ScriptedModel):
-        def __call__(self, prompt):
-            if self.actions:
-                return super().__call__(prompt)
-            # Find singleton cluster ID from transcript in prompt.
-            import re
-            seg = prompt.rsplit('"tool": "create_cluster"', 1)[-1]
-            m = re.findall(r"cluster:[0-9a-f-]{36}", seg)
-            cid = m[0] if m else buried
-            # Opposing cluster is awaiting in prompt scope.
-            awaiting = prompt.split('"awaiting_judgment":',1)[-1]
-            pairs = re.findall(
-                r'"id":"(cluster:[0-9a-f-]{36})"'
-                r'(?:,"alias":"[^"]*")?,"guid":[^,]+,'
-                r'"summary":"([^"]*)"', awaiting)
-            cid = next((x for x, summary in pairs
-                        if "revoked" in summary), cid)
-            opposing = next((x for x, summary in pairs
-                             if x != cid and "backpressure" in summary),
-                            None)
-            if not getattr(self, "_dispatched", False):
-                self._dispatched = True
-                decisions = [{
-                    "ref": "singleton",
-                    "observation_ids": ["obs:singleton"],
-                    "action": "existing", "target": cid,
-                    "disposition": "dispatch",
-                    "title": "Investigate revoked-token expiry",
-                    "rationale": "single observation but security-critical: revoked sessions valid indefinitely"}]
-                if opposing:
-                    decisions.append({
-                        "ref": "opposing",
-                        "observation_ids": ["obs:opposing"],
-                        "action": "existing", "target": opposing,
-                        "disposition": "defer",
-                        "rationale": "opposing intentional-backpressure claim kept separate; no dispatch until investigators resolve"})
-                return json.dumps({
-                    "tool": "submit_decisions",
-                    "args": {"batch_id": "large-fixture-final",
-                             "decisions": decisions},
-                    "reason": "batch singleton dispatch + opposing defer"})
-            return json.dumps({"tool": "finish",
-                               "args": {"summary": "done"},
-                               "reason": "batch complete"})
-
-    return DynamicScript(actions)
+         "reason": "all grouping and dispatch/defer decisions together"},
+        {"tool": "finish", "args": {"summary": "done"},
+         "reason": "batch complete"},
+    ])
 
 
 def main(argv=None):

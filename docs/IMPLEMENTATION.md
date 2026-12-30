@@ -152,19 +152,15 @@ Paginated reads return `total`, `returned`, `cursor`,
 `next_cursor`, and `complete`. A partial page is never presented as
 the whole database.
 
-### Write operations
+### Write interface
 
-Canonical decisions translate to validated operations:
-
-- `create`
-- `join`
-- `update_summary`
-- `dispatch`
-- `defer`
-
-`submit_decisions` is the preferred model-facing entry point.
-`apply_consolidation` is the lower-level operation batch used by the
-translator and tests. Both preserve receipts and dependency rules.
+`submit_decisions` is the only model-facing write. The agent chooses
+its reads and submits one or many structured decisions; every other
+tool is a read. Canonical decisions translate to executor-internal
+operations (`create`, `join`, `dispatch`, `defer`) that are not
+tools and cannot be invoked by the model. There is no summary-edit
+operation: a cluster's representative text is set at creation, and
+later evidence joins as observations.
 
 ## Restart and retry semantics
 
@@ -183,9 +179,20 @@ work preserved.
 
 Each operation has a stable receipt identity derived from its
 explicit `op_id` or from batch ID, index, and operation content.
-Re-submitting an applied batch returns `already_applied` receipts.
-Rejected operations remain rejected. A failed create blocks its
-dependents without blocking independent operations.
+Each logical operation and its receipt commit together in one
+transaction: a rejected operation leaves no partial change (a
+failed two-observation create assigns neither observation).
+Re-submitting an applied batch returns `already_applied` receipts
+and replays no side effect. Re-submitting a rejected or pending
+operation retries it under the same identity and completes it
+exactly once. A failed create blocks its dependents without
+blocking independent operations.
+
+Dispatch eligibility is checked at dispatch time: decision scope
+(selected awaiting cluster, or one created/joined with new evidence
+in the pass), expiry, cooldown, post-outcome recurrence, and one
+open workflow per cluster across retries. An expired or
+out-of-scope cluster cannot launch work.
 
 ### Crash after remote workflow creation
 

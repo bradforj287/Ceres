@@ -128,7 +128,7 @@ A cluster is the durable identity of one accumulating signal. It has:
 - first/latest evidence and expiry;
 - decision state and rationale;
 - current workflow association, epoch, and idempotency key;
-- cooldown, next-review, outcome, and drop-count state.
+- cooldown, next-review, and outcome state.
 
 Reinforcement counts member traces. Distinct authors approximate
 independence. Same-author repetition is visible as such and should
@@ -150,10 +150,25 @@ Structured JSON decisions and native tool calls decoded into the
 same envelope are supported. There is no legacy line protocol.
 
 Whole-envelope structural validation happens before mutation.
-Semantic failures produce per-operation receipts. Duplicate batch
-submission returns `already_applied` receipts and does not replay
-side effects. Dependents of a failed create are rejected;
-independent operations in the same batch can still apply.
+`submit_decisions` is the consolidator's only write action; all
+other tools are reads and lower-level mutations are
+executor-internal. Each logical operation and its receipt commit
+together in one transaction, so a rejected operation leaves no
+partial change: a failed two-observation create assigns neither
+observation. Semantic failures produce per-operation receipts.
+Duplicate batch submission returns `already_applied` receipts and
+does not replay side effects; a rejected or pending operation may
+be retried with the same identity and completes exactly once.
+Dependents of a failed create are rejected; independent operations
+in the same batch can still apply.
+
+Only eligible work can start. Dispatch eligibility is enforced at
+dispatch time, not assumed from how a cluster was reached: the
+cluster must be in the pass's decision scope (selected for
+judgment, or created/joined with new evidence during the pass),
+not expired, not in cooldown, and — after a completed outcome —
+reinforced by enough post-outcome observations. Editing a summary
+is not an operation and cannot make an unrelated cluster eligible.
 
 ### Dispatch and workflow epoch
 
@@ -270,8 +285,8 @@ certification. Recall and cancellation policy belong to the workflow
 system, not Ceres Lite.
 
 Temporal evidence is preserved in member traces. A later migration
-observation can join a cluster, update its summary, and change the
-dispatch rationale without erasing the earlier reader claim.
+observation can join a cluster and change the dispatch rationale
+without erasing the earlier reader claim.
 
 Existing databases from before this simplification may contain a
 legacy competition table. New schemas do not create it, current code
