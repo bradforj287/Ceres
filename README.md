@@ -62,7 +62,7 @@ This is the authoritative architecture diagram. The
 [design](docs/DESIGN.md) explains the semantics and links back here.
 
 ```mermaid
-flowchart LR
+flowchart TD
     OBS["Independent observers"]
     PROD["External producers"]
     STORE["Ceres Lite store<br/>observations + clusters"]
