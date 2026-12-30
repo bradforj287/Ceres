@@ -3,8 +3,9 @@
 
 Everything model-runtime-specific lives here: endpoint, request
 limits, sampling/effort settings, response decoding, native tool
-calls, stop metadata, and the legacy line protocol that one local
-model happened to emit more reliably than JSON in an earlier round.
+calls, and stop metadata.  Supported model outputs are the
+canonical structured JSON envelope and native tool calls decoded
+into that envelope.
 
 The canonical contract (contract.py) and durable core (agentic.py /
 core.py) do not depend on any of this.  To port Ceres Lite, replace
@@ -37,13 +38,6 @@ class ModelOutputError(ValueError):
                     "operations were applied. Submit a complete "
                     "structured envelope, splitting adaptively if "
                     "needed.")
-        if self.category == "legacy_line":
-            return ("The previous legacy line batch was malformed"
-                    + (f" at line {self.line}" if self.line else "")
-                    + f": {self}. No operations were applied. "
-                    "Prefer the canonical structured JSON envelope; "
-                    "if using lines, every line must have its full "
-                    "field count.")
         return ("The previous response was not a complete structured "
                 f"envelope ({self.category}: {self}). No operations "
                 "were applied. Reply with exactly one complete JSON "
@@ -56,68 +50,8 @@ class ModelResponse:
     diagnostics: dict = field(default_factory=dict)
 
 
-def _legacy_line_action(lines):
-    """Decode the legacy local-model line protocol.
 
-    Retained only in this adapter, pending diagnosis evidence.  Every
-    line is arity-validated here, before the core sees it, so a
-    partial final line can never mutate state.
-    """
-    header = lines[0].split(maxsplit=1)
-    batch_id = header[1] if len(header) > 1 else "batch"
-    if len(lines) < 2:
-        raise ModelOutputError(
-            "empty legacy batch", category="legacy_line", line=1,
-            offset=0)
-    arity = {"create": 5, "join": 4, "preserve_competing": 5,
-             "dispatch": 4, "defer": 3, "update_summary": 4}
-    operations = []
-    offset = len(lines[0]) + 1
-    for line_number, line in enumerate(lines[1:], start=2):
-        parts = [part.strip() for part in line.split("|")]
-        kind = parts[0] if parts else ""
-        if kind not in arity:
-            raise ModelOutputError(
-                f"unknown legacy operation {kind!r}",
-                category="legacy_line", line=line_number, offset=offset)
-        if len(parts) != arity[kind] or any(not p for p in parts):
-            raise ModelOutputError(
-                f"{kind} line has {len(parts)} fields, expected "
-                f"{arity[kind]} complete fields",
-                category="legacy_line", line=line_number, offset=offset)
-        if kind == "create":
-            operations.append({
-                "kind": kind, "ref": parts[1],
-                "observations": [x.strip() for x in parts[2].split(",")
-                                 if x.strip()],
-                "summary": parts[3], "reason": parts[4]})
-        elif kind == "join":
-            operations.append({
-                "kind": kind, "observations": [parts[1]],
-                "target": parts[2], "reason": parts[3]})
-        elif kind == "preserve_competing":
-            operations.append({
-                "kind": kind, "observations": [parts[1]],
-                "target": parts[2], "summary": parts[3],
-                "reason": parts[4]})
-        elif kind == "dispatch":
-            operations.append({
-                "kind": kind, "target": parts[1], "title": parts[2],
-                "reason": parts[3]})
-        elif kind == "defer":
-            operations.append({
-                "kind": kind, "target": parts[1], "reason": parts[2]})
-        else:
-            operations.append({
-                "kind": kind, "target": parts[1], "summary": parts[2],
-                "reason": parts[3]})
-        offset += len(line) + 1
-    return {"tool": "apply_consolidation",
-            "args": {"batch_id": batch_id, "operations": operations},
-            "reason": "legacy line batch (runtime adapter)"}
-
-
-def parse_model_action(raw, *, allow_legacy_line=True):
+def parse_model_action(raw):
     """Decode one model response into a canonical action dict."""
     if isinstance(raw, ModelResponse):
         raw = raw.text
@@ -125,17 +59,6 @@ def parse_model_action(raw, *, allow_legacy_line=True):
     if not text:
         raise ModelOutputError("empty model response",
                                category="empty", offset=0)
-    lines = [line.strip() for line in text.splitlines() if line.strip()]
-    # Some local responses prepend a prose sentence before the legacy
-    # header.  That tolerance is an adapter accommodation, not part
-    # of the canonical contract.
-    for index, line in enumerate(lines):
-        if line.startswith("apply_consolidation"):
-            if not allow_legacy_line:
-                raise ModelOutputError(
-                    "legacy line protocol disabled for this runtime",
-                    category="legacy_line", line=index + 1)
-            return _legacy_line_action(lines[index:])
     start = text.find("{")
     end = text.rfind("}")
     if start < 0 or end < start:
@@ -167,13 +90,14 @@ class OpenAICompatibleAdapter:
     must never be encoded in the canonical playbook.
     """
 
-    def __init__(self, *, base_url="http://127.0.0.1:8000/v1",
-                 model="local-model", max_tokens=8000,
-                 reasoning_effort="low", temperature=0, stop=None,
-                 tools=None, tool_choice=None, response_format=None,
+    def __init__(self, *, base_url, model, api_key=None,
+                 max_tokens=8000, reasoning_effort="low",
+                 temperature=0, stop=None, tools=None,
+                 tool_choice=None, response_format=None,
                  timeout_s=600, role="consolidator"):
         self.base_url = base_url.rstrip("/")
         self.model = model
+        self.api_key = api_key
         self.max_tokens = max_tokens
         self.reasoning_effort = reasoning_effort
         self.temperature = temperature
@@ -244,7 +168,9 @@ class OpenAICompatibleAdapter:
         request = urllib.request.Request(
             self.base_url + "/chat/completions",
             data=json.dumps(body).encode(),
-            headers={"Content-Type": "application/json"})
+            headers={"Content-Type": "application/json",
+                     **({"Authorization": f"Bearer {self.api_key}"}
+                        if self.api_key else {})})
         started = time.time()
         diagnostic = {
             "role": self.role,

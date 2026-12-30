@@ -7,9 +7,7 @@ is the removable model-runtime accommodation.  The model chooses
 retrieval and decisions; Python enforces atomic writes, eligibility,
 cooldowns, one-open-workflow-per-cluster, and workflow identity.
 
-The older fixed-sequence Consolidator in core.py remains only as a
-comparison baseline.  Observers are write-only and never read Ceres
-data.  The workflow system owns investigation/execution; Ceres owns
+Observers are write-only and never read Ceres Lite data.  The workflow system owns investigation/execution; Ceres owns
 traces, clusters, reinforcement/decay, and dispatch judgment.
 """
 from __future__ import annotations
@@ -21,25 +19,22 @@ import uuid
 from datetime import datetime, timedelta
 
 try:
-    import kg as kgmod
-except ImportError:  # pragma: no cover
-    from . import kg as kgmod
-
-try:
     from .contract import (DECISION_SCHEMA, PLAYBOOK,
-                           SINGLE_ACTION_PLAYBOOK, TOOL_SPECS,
+                           TOOL_SPECS,
                            EnvelopeError, compact_history,
                            decisions_to_operations, summarize_result,
                            validate_operation_envelope)
+    from .embeddings import blob_to_vec, centroid_blob, cosine
     from .runtime_adapter import ModelOutputError, ModelResponse
     from .runtime_adapter import parse_model_action
 
 except ImportError:  # pragma: no cover - direct script imports
     from contract import (DECISION_SCHEMA, PLAYBOOK,
-                          SINGLE_ACTION_PLAYBOOK, TOOL_SPECS,
+                          TOOL_SPECS,
                           EnvelopeError, compact_history,
                           decisions_to_operations, summarize_result,
                           validate_operation_envelope)
+    from embeddings import blob_to_vec, centroid_blob, cosine
     from runtime_adapter import ModelOutputError, ModelResponse
     from runtime_adapter import parse_model_action
 
@@ -55,20 +50,19 @@ def _loads(raw, default):
 class ConsolidatorTools:
     """Comprehensive tools; code enforces invariants atomically."""
 
-    def __init__(self, kg, workflow_system=None):
-        self.kg = kg
+    def __init__(self, store, workflow_system=None):
+        self.store = store
         self.workflow = workflow_system
         self.calls = []
         # Runner scope: None = unrestricted (direct tool use/tests).
         self.allowed_observation_ids = None
         self.allowed_decision_cluster_ids = None
         self.affected_cluster_ids = set()
-        self.batching = True
 
     # -- read tools ----------------------------------------------------
     def counts(self):
-        q = lambda sql: self.kg.db.execute(sql).fetchone()[0]  # noqa
-        by = lambda table, col: {r[0]: r[1] for r in self.kg.db.execute(  # noqa
+        q = lambda sql: self.store.db.execute(sql).fetchone()[0]  # noqa
+        by = lambda table, col: {r[0]: r[1] for r in self.store.db.execute(  # noqa
             f"SELECT {col},COUNT(*) FROM {table} GROUP BY {col}")}
         return {
             "observations_by_status": by("observations", "status"),
@@ -77,7 +71,7 @@ class ConsolidatorTools:
                 "status='active' AND cluster_id IS NULL"),
             "clusters_by_status": by("clusters", "status"),
             "clusters_by_workflow_state": by("clusters", "workflow_state"),
-            "work_by_status": by("work_items", "status"),
+            "dispatches_by_state": by("dispatches", "workflow_state"),
             "active_clusters": q(
                 "SELECT COUNT(*) FROM clusters WHERE status IN "
                 "('open','dispatched','dropped')"),
@@ -85,7 +79,7 @@ class ConsolidatorTools:
         }
 
     def outstanding_counts(self):
-        q = lambda sql: self.kg.db.execute(sql).fetchone()[0]  # noqa
+        q = lambda sql: self.store.db.execute(sql).fetchone()[0]  # noqa
         return {
             "unclustered": q(
                 "SELECT COUNT(*) FROM observations WHERE "
@@ -101,28 +95,30 @@ class ConsolidatorTools:
         }
 
     def _evidence_hash(self, cluster_id):
-        ids = [r[0] for r in self.kg.db.execute(
+        ids = [r[0] for r in self.store.db.execute(
             "SELECT id FROM observations WHERE cluster_id=? AND "
-            "status IN ('active','duplicate') ORDER BY id",
+            "status='active' ORDER BY id",
             (cluster_id,))]
         return hashlib.sha256(
             "\n".join(ids).encode()).hexdigest()[:16]
 
     def _mark_awaiting(self, cluster_id):
         self.affected_cluster_ids.add(cluster_id)
-        self.kg.db.execute(
+        self.store.db.execute(
             "UPDATE clusters SET decision_state='awaiting',"
+            "status=CASE WHEN status IN ('completed','dropped','expired') "
+            "THEN 'open' ELSE status END,"
             "decision_evidence_hash=?,"
             "decision_pending_since=COALESCE(decision_pending_since,?),"
             "dispatch_decision=NULL,dispatch_decision_reason=NULL,"
             "dispatch_decided_at=NULL WHERE id=? AND "
             "dispatch_reserved_key IS NULL AND "
             "(workflow_state IS NULL OR workflow_state='completed')",
-            (self._evidence_hash(cluster_id), self.kg.now(),
+            (self._evidence_hash(cluster_id), self.store.now(),
              cluster_id))
 
     def _mark_decided(self, cluster_id, state="decided"):
-        self.kg.db.execute(
+        self.store.db.execute(
             "UPDATE clusters SET decision_state=?,"
             "decision_evidence_hash=?,decision_pending_since=NULL "
             "WHERE id=?",
@@ -130,9 +126,9 @@ class ConsolidatorTools:
 
     def _compact_summary(self, row, similarity=None, overlap=None):
         d = dict(row)
-        members = self.kg.db.execute(
+        members = self.store.db.execute(
             "SELECT id,author FROM observations WHERE cluster_id=? "
-            "AND status IN ('active','duplicate') ORDER BY id",
+            "AND status='active' ORDER BY id",
             (d["id"],)).fetchall()
         out = {
             "id": d["id"], "alias": (d.get("guid") or d["id"])[:8],
@@ -158,17 +154,17 @@ class ConsolidatorTools:
 
     def outstanding_work(self, limit=50):
         limit = max(1, int(limit))
-        unclustered = [r[0] for r in self.kg.db.execute(
+        unclustered = [r[0] for r in self.store.db.execute(
             "SELECT id FROM observations WHERE status='active' AND "
             "cluster_id IS NULL ORDER BY created_at,id LIMIT ?",
             (limit,))]
-        awaiting_rows = self.kg.db.execute(
+        awaiting_rows = self.store.db.execute(
             "SELECT * FROM clusters WHERE decision_state='awaiting' "
             "AND status='open' AND dispatch_reserved_key IS NULL AND "
             "(workflow_state IS NULL OR workflow_state='completed') "
             "ORDER BY COALESCE(decision_pending_since,created_at),id "
             "LIMIT ?", (limit,)).fetchall()
-        reserved_rows = self.kg.db.execute(
+        reserved_rows = self.store.db.execute(
             "SELECT * FROM clusters WHERE "
             "dispatch_reserved_key IS NOT NULL ORDER BY "
             "dispatch_reserved_at,id LIMIT ?", (limit,)).fetchall()
@@ -182,7 +178,7 @@ class ConsolidatorTools:
                 **self._compact_summary(r),
                 "reserved_epoch": r["dispatch_reserved_epoch"],
                 "reserved_key": r["dispatch_reserved_key"],
-                "work_id": r["work_id"]} for r in reserved_rows],
+                "dispatch_id": r["dispatch_id"]} for r in reserved_rows],
             "returned": {
                 "unclustered": len(unclustered),
                 "awaiting_judgment": len(awaiting_rows),
@@ -194,12 +190,12 @@ class ConsolidatorTools:
     def _resolve_cluster_id(self, cluster_id):
         if not cluster_id:
             return cluster_id
-        row = self.kg.db.execute(
+        row = self.store.db.execute(
             "SELECT id FROM clusters WHERE id=? OR guid=?",
             (cluster_id, cluster_id)).fetchone()
         if row:
             return row[0]
-        rows = self.kg.db.execute(
+        rows = self.store.db.execute(
             "SELECT id FROM clusters WHERE guid LIKE ? OR id LIKE ?",
             (str(cluster_id) + "%", "%" + str(cluster_id) + "%")).fetchall()
         return rows[0][0] if len(rows) == 1 else cluster_id
@@ -222,7 +218,7 @@ class ConsolidatorTools:
     def _cluster_summary(self, row):
         d = dict(row)
         d.pop("embedding", None)
-        members = self.kg.db.execute(
+        members = self.store.db.execute(
             "SELECT id,author,created_at,status FROM observations "
             "WHERE cluster_id=? ORDER BY created_at,id",
             (d["id"],)).fetchall()
@@ -234,12 +230,12 @@ class ConsolidatorTools:
                                cursor=None):
         limit = max(1, int(limit))
         offset = int(cursor or 0)
-        rows = self.kg.list_clusters(status=status, limit=100000)
+        rows = self.store.list_clusters(status=status, limit=100000)
         total = len(rows)
         page = rows[offset:offset + limit]
         items = []
         for r in page:
-            row = self.kg.db.execute(
+            row = self.store.db.execute(
                 "SELECT * FROM clusters WHERE id=?",
                 (r["id"],)).fetchone()
             items.append(self._compact_summary(row))
@@ -251,11 +247,11 @@ class ConsolidatorTools:
 
     def search_meaning(self, query, k=10, cursor=None):
         k = max(1, int(k)); offset = int(cursor or 0)
-        qvec = self.kg.embedder.encode([query])[0]
+        qvec = self.store.embedder.encode([query])[0]
         hits = []
-        for r in self.kg.db.execute(
+        for r in self.store.db.execute(
                 "SELECT * FROM clusters WHERE embedding IS NOT NULL"):
-            sim = float(kgmod.blob_to_vec(r["embedding"]) @ qvec)
+            sim = cosine(blob_to_vec(r["embedding"]), qvec)
             hits.append((sim, r))
         hits.sort(key=lambda x: -x[0])
         page = hits[offset:offset + k]
@@ -271,10 +267,10 @@ class ConsolidatorTools:
         k = max(1, int(k)); offset = int(cursor or 0)
         tokens = set(re.findall(r"[a-z0-9_]+", query.lower()))
         hits = []
-        for r in self.kg.db.execute("SELECT * FROM clusters"):
+        for r in self.store.db.execute("SELECT * FROM clusters"):
             text = (r["representative_text"] or "").lower()
             member_text = " ".join(
-                x[0].lower() for x in self.kg.db.execute(
+                x[0].lower() for x in self.store.db.execute(
                     "SELECT text FROM observations WHERE cluster_id=?",
                     (r["id"],)))
             overlap = len(tokens & set(re.findall(
@@ -292,7 +288,7 @@ class ConsolidatorTools:
                 "complete": next_cursor >= len(hits), "items": items}
 
     def inspect_cluster(self, cluster_id):
-        c = self.kg.get_cluster(self._resolve_cluster_id(cluster_id))
+        c = self.store.get_cluster(self._resolve_cluster_id(cluster_id))
         if not c:
             return {"error": f"no cluster {cluster_id}"}
         c["prior_workflow_outcomes"] = self.prior_workflow_outcomes(
@@ -300,19 +296,20 @@ class ConsolidatorTools:
         return c
 
     def inspect_observation(self, observation_id):
-        return self.kg.get_observation(observation_id) or {
+        return self.store.get_observation(observation_id) or {
             "error": f"no observation {observation_id}"}
 
     def prior_workflow_outcomes(self, cluster_id):
-        c = self.kg.get_cluster(self._resolve_cluster_id(cluster_id))
+        c = self.store.get_cluster(self._resolve_cluster_id(cluster_id))
         if not c:
             return {"error": f"no cluster {cluster_id}"}
-        work = [dict(r) for r in self.kg.db.execute(
-            "SELECT id,title,status,dispatch_state,workflow_id,"
-            "dispatch_epoch,idempotency_key,external_outcome,"
-            "rejection_reason,cooldown_until,dispatch_rationale,"
-            "created_at,updated_at FROM work_items WHERE cluster_id=? "
-            "ORDER BY created_at,id", (c["id"],))]
+        dispatches = [dict(r) for r in self.store.db.execute(
+            "SELECT id,epoch,title,rationale,workflow_id,"
+            "workflow_state,disposition,idempotency_key,"
+            "outcome_reason,next_review_at,reserved_at,"
+            "dispatched_at,outcome_at,created_at,updated_at "
+            "FROM dispatches WHERE cluster_id=? ORDER BY epoch",
+            (c["id"],))]
         return {"cluster_id": c["id"], "cluster_status": c["status"],
                 "workflow_state": c.get("workflow_state"),
                 "disposition": c.get("disposition"),
@@ -321,50 +318,45 @@ class ConsolidatorTools:
                 "dispatch_epoch": c.get("dispatch_epoch"),
                 "reserved_epoch": c.get("dispatch_reserved_epoch"),
                 "reserved_key": c.get("dispatch_reserved_key"),
-                "work_items": work,
-                "events": self.kg.list_cluster_history(c["id"])[-10:],
-                "events_total": len(self.kg.list_cluster_history(c["id"]))}
+                "dispatches": dispatches,
+                "events": self.store.list_cluster_history(c["id"])[-10:],
+                "events_total": len(self.store.list_cluster_history(c["id"]))}
 
     # -- write tools (atomic, invariant-enforcing) ---------------------
     def _refresh_cluster(self, cluster_id):
-        rows = self.kg.db.execute(
+        rows = self.store.db.execute(
             "SELECT * FROM observations WHERE cluster_id=? "
             "ORDER BY created_at,id", (cluster_id,)).fetchall()
         active = [r for r in rows if r["status"] in
-                  ("active", "duplicate")]
+                  ("active",)]
         authors = {r["author"] for r in active}
         latest = max([r["created_at"] for r in active],
-                     default=self.kg.now())
+                     default=self.store.now())
         expires = (datetime.fromisoformat(
             latest.replace("Z", "+00:00")) + timedelta(
-                days=self.kg.decay["cluster_ttl_days"])).isoformat(
+                days=self.store.decay["cluster_ttl_days"])).isoformat(
                     timespec="seconds")
         # Representative embedding = member centroid.
         emb = None
-        vecs = [kgmod.blob_to_vec(r["embedding"]) for r in active
-                if r["embedding"]]
-        if vecs:
-            import numpy as np
-            centroid = np.mean(vecs, axis=0)
-            norm = float(np.linalg.norm(centroid)) or 1.0
-            emb = kgmod.vec_to_blob(centroid / norm)
-        self.kg.db.execute(
+        emb = centroid_blob([blob_to_vec(r["embedding"])
+                             for r in active if r["embedding"]])
+        self.store.db.execute(
             "UPDATE clusters SET reinforcement=?,distinct_authors=?,"
             "expires_at=?,embedding=COALESCE(?,embedding),"
             "status=CASE WHEN status='expired' THEN 'open' ELSE status END,"
             "updated_at=? WHERE id=?",
-            (len(active), len(authors), expires, emb, self.kg.now(),
+            (len(active), len(authors), expires, emb, self.store.now(),
              cluster_id))
 
     def join_cluster(self, observation_id, cluster_id, reason=""):
         self._check_observation_scope(observation_id)
-        self.kg.db.execute("BEGIN IMMEDIATE")
+        self.store.db.execute("BEGIN IMMEDIATE")
         try:
-            o = self.kg.db.execute(
+            o = self.store.db.execute(
                 "SELECT * FROM observations WHERE id=?",
                 (observation_id,)).fetchone()
             resolved = self._resolve_cluster_id(cluster_id)
-            c = self.kg.db.execute(
+            c = self.store.db.execute(
                 "SELECT * FROM clusters WHERE id=?",
                 (resolved,)).fetchone()
             if not o or o["status"] != "active":
@@ -374,17 +366,17 @@ class ConsolidatorTools:
                     f"observation already clustered in {o['cluster_id']}")
             if not c:
                 raise ValueError("no such cluster")
-            self.kg.db.execute(
+            self.store.db.execute(
                 "UPDATE observations SET cluster_id=? WHERE id=?",
                 (c["id"], observation_id))
             self._refresh_cluster(c["id"])
             self._mark_awaiting(c["id"])
-            self.kg._event("agentic-consolidator", "observation",
+            self.store._event("agentic-consolidator", "observation",
                            observation_id, "joined_cluster",
                            {"cluster_id": c["id"], "reason": reason})
-            self.kg.db.commit()
+            self.store.db.commit()
         except Exception:
-            self.kg.db.rollback()
+            self.store.db.rollback()
             raise
         return self.inspect_cluster(c["id"])
 
@@ -392,9 +384,9 @@ class ConsolidatorTools:
         self._check_observation_scope(observation_id)
         if not summary or not str(summary).strip():
             raise ValueError("create_cluster requires summary")
-        self.kg.db.execute("BEGIN IMMEDIATE")
+        self.store.db.execute("BEGIN IMMEDIATE")
         try:
-            o = self.kg.db.execute(
+            o = self.store.db.execute(
                 "SELECT * FROM observations WHERE id=?",
                 (observation_id,)).fetchone()
             if not o or o["status"] != "active":
@@ -405,96 +397,88 @@ class ConsolidatorTools:
             cid = "cluster:" + str(uuid.uuid4())
             guid = str(uuid.uuid4())
             expires = (datetime.fromisoformat(
-                self.kg.now().replace("Z", "+00:00")) + timedelta(
-                    days=self.kg.decay["cluster_ttl_days"])).isoformat(
+                self.store.now().replace("Z", "+00:00")) + timedelta(
+                    days=self.store.decay["cluster_ttl_days"])).isoformat(
                         timespec="seconds")
-            self.kg.db.execute(
+            self.store.db.execute(
                 "INSERT INTO clusters(id,representative_text,embedding,"
-                "embedding_model,entity_id,reinforcement,distinct_authors,"
+                "embedding_model,reinforcement,distinct_authors,"
                 "status,expires_at,created_at,updated_at,guid) "
-                "VALUES(?,?,?,?,?,1,1,'open',?,?,?,?)",
-                (cid, summary, self.kg._embed(summary),
-                 self.kg.embedder.name, o["entity_id"], expires,
-                 self.kg.now(), self.kg.now(), guid))
-            self.kg.db.execute(
+                "VALUES(?,?,?,?,1,1,'open',?,?,?,?)",
+                (cid, summary, self.store._embed(summary),
+                 self.store.embedder.name, expires,
+                 self.store.now(), self.store.now(), guid))
+            self.store.db.execute(
                 "UPDATE observations SET cluster_id=? WHERE id=?",
                 (cid, observation_id))
             self._refresh_cluster(cid)
             self._mark_awaiting(cid)
-            self.kg._event("agentic-consolidator", "cluster", cid,
+            self.store._event("agentic-consolidator", "cluster", cid,
                            "created", {"observation_id": observation_id,
                                        "summary": summary,
                                        "reason": reason})
-            self.kg.db.commit()
+            self.store.db.commit()
         except Exception:
-            self.kg.db.rollback()
+            self.store.db.rollback()
             raise
         return self.inspect_cluster(cid)
 
     def preserve_competing(self, observation_id, competing_cluster_id,
                            summary, reason=""):
-        created = self.create_cluster(observation_id, summary, reason)
-        other = self.kg.get_cluster(self._resolve_cluster_id(competing_cluster_id))
+        other = self.store.get_cluster(
+            self._resolve_cluster_id(competing_cluster_id))
         if not other:
-            return {"error": "competing cluster not found",
-                    "created": created}
-        # Link dispute both ways on representative observations.
-        mine = created["observations"][0]["id"]
-        theirs = other["observations"][0]["id"] if other["observations"] \
-            else None
-        if theirs:
-            for a, b in ((mine, theirs), (theirs, mine)):
-                r = self.kg.db.execute(
-                    "SELECT disputed_with_json FROM observations "
-                    "WHERE id=?", (a,)).fetchone()
-                disputes = _loads(r[0], [])
-                if not any(d.get("id") == b for d in disputes):
-                    disputes.append({"id": b, "blocks_work": True,
-                                     "reason": reason or "competing claim"})
-                self.kg.db.execute(
-                    "UPDATE observations SET disputed_with_json=? "
-                    "WHERE id=?", (json.dumps(disputes), a))
-            self.kg._event("agentic-consolidator", "cluster",
-                           created["id"], "competing_cluster_preserved",
-                           {"competing_cluster_id": other["id"],
-                            "reason": reason})
-            self.kg.db.commit()
+            return {"error": "competing cluster not found"}
+        created = self.create_cluster(observation_id, summary, reason)
+        for a, b in ((created["id"], other["id"]),
+                     (other["id"], created["id"])):
+            self.store.db.execute(
+                "INSERT OR IGNORE INTO cluster_competition("
+                "cluster_id,competing_cluster_id,reason,created_at) "
+                "VALUES(?,?,?,?)",
+                (a, b, reason or "competing claim", self.store.now()))
+        self.store._event("agentic-consolidator", "cluster",
+                          created["id"],
+                          "competing_cluster_preserved",
+                          {"competing_cluster_id": other["id"],
+                           "reason": reason})
+        self.store.db.commit()
         return {"created": self.inspect_cluster(created["id"]),
                 "competing_cluster_id": other["id"]}
 
     def update_summary(self, cluster_id, summary, reason=""):
-        c = self.kg.get_cluster(self._resolve_cluster_id(cluster_id))
+        c = self.store.get_cluster(self._resolve_cluster_id(cluster_id))
         if not c:
             return {"error": f"no cluster {cluster_id}"}
-        self.kg.db.execute(
+        self.store.db.execute(
             "UPDATE clusters SET representative_text=?,embedding=?,"
             "embedding_model=?,updated_at=? WHERE id=?",
-            (summary, self.kg._embed(summary), self.kg.embedder.name,
-             self.kg.now(), c["id"]))
+            (summary, self.store._embed(summary), self.store.embedder.name,
+             self.store.now(), c["id"]))
         self.affected_cluster_ids.add(c["id"])
-        self.kg._event("agentic-consolidator", "cluster", c["id"],
+        self.store._event("agentic-consolidator", "cluster", c["id"],
                        "summary_updated", {"summary": summary,
                                            "reason": reason})
-        self.kg.db.commit()
+        self.store.db.commit()
         return self.inspect_cluster(c["id"])
 
     def defer(self, cluster_id, reason):
         if not reason or not str(reason).strip():
             return {"error": "defer requires a specific reason"}
         self._check_decision_scope(cluster_id)
-        c = self.kg.get_cluster(self._resolve_cluster_id(cluster_id))
+        c = self.store.get_cluster(self._resolve_cluster_id(cluster_id))
         if not c:
             return {"error": f"no cluster {cluster_id}"}
         self.affected_cluster_ids.add(c["id"])
-        self.kg.db.execute(
+        self.store.db.execute(
             "UPDATE clusters SET dispatch_decision='defer',"
             "dispatch_decision_reason=?,dispatch_decided_at=?,"
             "updated_at=? WHERE id=?",
-            (reason, self.kg.now(), self.kg.now(), c["id"]))
+            (reason, self.store.now(), self.store.now(), c["id"]))
         self._mark_decided(c["id"], "decided")
-        self.kg._event("agentic-consolidator", "cluster", c["id"],
+        self.store._event("agentic-consolidator", "cluster", c["id"],
                        "dispatch_deferred", {"reason": reason})
-        self.kg.db.commit()
+        self.store.db.commit()
         return {"cluster_id": c["id"], "decision": "defer",
                 "reason": reason}
 
@@ -503,16 +487,16 @@ class ConsolidatorTools:
 
         Atomically reserve epoch + idempotency key on the cluster
         BEFORE any remote workflow call.  Reuse the reservation after
-        restart/crash.  Two work rows for one cluster cannot create
+        restart/crash.  Duplicate dispatch attempts cannot create
         two workflows: reservation/open state lives on the cluster.
         """
         if not rationale or not str(rationale).strip():
             return {"error": "dispatch requires specific rationale"}
         self._check_decision_scope(cluster_id)
-        self.kg.db.execute("BEGIN IMMEDIATE")
+        self.store.db.execute("BEGIN IMMEDIATE")
         try:
             resolved = self._resolve_cluster_id(cluster_id)
-            c = self.kg.db.execute(
+            c = self.store.db.execute(
                 "SELECT * FROM clusters WHERE id=?",
                 (resolved,)).fetchone()
             if not c:
@@ -520,35 +504,35 @@ class ConsolidatorTools:
             c = dict(c)
             if c["workflow_state"] in ("open", "not_yet") and \
                     c["workflow_id"]:
-                self.kg.db.commit()
+                self.store.db.commit()
                 return {"cluster_id": c["id"], "decision": "already_open",
                         "workflow_id": c["workflow_id"],
                         "epoch": c["dispatch_epoch"],
                         "idempotency_key": c["idempotency_key"]}
             if c["dispatch_reserved_key"]:
-                # Crash/restart reuse: same epoch/key, same work row.
-                wid = c["work_id"]
-                self.kg.db.commit()
+                # Crash/restart reuse: same epoch/key/dispatch.
+                dispatch_id = c["dispatch_id"]
+                self.store.db.commit()
                 return {"cluster_id": c["id"], "decision": "reserved",
-                        "work_id": wid,
+                        "dispatch_id": dispatch_id,
                         "epoch": c["dispatch_reserved_epoch"],
                         "idempotency_key": c["dispatch_reserved_key"],
                         "reused_reservation": True}
-            if c["cooldown_until"] and self.kg.now() < c["cooldown_until"]:
-                self.kg.db.commit()
+            if c["cooldown_until"] and self.store.now() < c["cooldown_until"]:
+                self.store.db.commit()
                 return {"cluster_id": c["id"], "decision": "cooldown",
                         "cooldown_until": c["cooldown_until"],
                         "error": "cluster in cooldown"}
-            if c["status"] in ("dropped", "completed") and \
+            if c["workflow_state"] == "completed" and \
                     c["outcome_at"]:
-                new_obs = self.kg.db.execute(
+                new_obs = self.store.db.execute(
                     "SELECT COUNT(*) FROM observations WHERE "
                     "cluster_id=? AND created_at>?",
                     (c["id"], c["outcome_at"])).fetchone()[0]
-                need = self.kg.decay["recurrence_new_observations"] \
-                    if c["status"] == "completed" else 1
+                need = self.store.decay["recurrence_new_observations"] \
+                    if c["disposition"] == "done" else 1
                 if new_obs < need:
-                    self.kg.db.commit()
+                    self.store.db.commit()
                     return {"cluster_id": c["id"],
                             "decision": "insufficient_recurrence",
                             "new_observations_since_outcome": new_obs,
@@ -557,64 +541,40 @@ class ConsolidatorTools:
             epoch = int(c["dispatch_epoch"] or 0) + 1
             guid = c["guid"] or c["id"]
             key = f"cluster:{guid}:epoch:{epoch}"
-            # Cluster owns dispatch: reuse its existing candidate work
-            # row if present; otherwise one row per cluster epoch.
-            # A second work row for the same cluster never gets its
-            # own workflow -- reservation/open state lives here.
-            existing_work = self.kg.db.execute(
-                "SELECT id FROM work_items WHERE cluster_id=? AND "
-                "status IN ('proposed','ready','blocked') "
-                "ORDER BY created_at,id LIMIT 1", (c["id"],)).fetchone()
-            wid = existing_work[0] if existing_work else \
-                f"work:cluster-{guid}-epoch-{epoch}"
-            members = [r[0] for r in self.kg.db.execute(
+            dispatch_id = f"dispatch:{guid}:epoch:{epoch}"
+            members = [r[0] for r in self.store.db.execute(
                 "SELECT id FROM observations WHERE cluster_id=? AND "
                 "status='active' ORDER BY created_at,id", (c["id"],))]
-            if existing_work:
-                self.kg.db.execute(
-                    "UPDATE work_items SET dispatch_rationale=?,"
-                    "dispatch_epoch=?,idempotency_key=?,updated_at=? "
-                    "WHERE id=?", (rationale, epoch, key,
-                                   self.kg.now(), wid))
-            elif not self.kg.db.execute(
-                    "SELECT id FROM work_items WHERE id=?",
-                    (wid,)).fetchone():
-                self.kg.db.execute(
-                    "INSERT INTO work_items(id,type,title,description,"
-                    "status,preconditions,entity_id,created_by,created_at,"
-                    "updated_at,embedding,embedding_model,generation,"
-                    "identity_key,justified_by_json,depends_on_json,"
-                    "blocked_by_json,cluster_id,dispatch_rationale,"
-                    "dispatch_epoch,idempotency_key) VALUES"
-                    "(?,?,?,?, 'ready','[]',?,?,?,?,?,?,1,?,?,'[]','[]',"
-                    "?,?,?,?)",
-                    (wid, "investigation", title, c["representative_text"],
-                     c["entity_id"], "agentic-consolidator",
-                     self.kg.now(), self.kg.now(),
-                     self.kg._embed(title), self.kg.embedder.name,
-                     key, json.dumps(members), c["id"], rationale,
-                     epoch, key))
+            self.store.db.execute(
+                "INSERT INTO dispatches(id,cluster_id,epoch,"
+                "idempotency_key,title,rationale,"
+                "observation_ids_json,workflow_state,reserved_at,"
+                "created_at,updated_at) "
+                "VALUES(?,?,?,?,?,?,?,'reserved',?,?,?)",
+                (dispatch_id, c["id"], epoch, key, title, rationale,
+                 json.dumps(members), self.store.now(),
+                 self.store.now(), self.store.now()))
             self.affected_cluster_ids.add(c["id"])
-            self.kg.db.execute(
+            self.store.db.execute(
                 "UPDATE clusters SET decision_state='reserved',"
-                "work_id=?,dispatch_reserved_epoch=?,"
+                "dispatch_id=?,dispatch_reserved_epoch=?,"
                 "dispatch_reserved_key=?,dispatch_reserved_at=?,"
                 "dispatch_decision='dispatch',"
                 "dispatch_decision_reason=?,dispatch_decided_at=?,"
                 "updated_at=? WHERE id=?",
-                (wid, epoch, key, self.kg.now(), rationale,
-                 self.kg.now(), self.kg.now(), c["id"]))
-            self.kg._event("agentic-consolidator", "cluster", c["id"],
+                (dispatch_id, epoch, key, self.store.now(), rationale,
+                 self.store.now(), self.store.now(), c["id"]))
+            self.store._event("agentic-consolidator", "cluster", c["id"],
                            "dispatch_reserved",
-                           {"work_id": wid, "epoch": epoch,
+                           {"dispatch_id": dispatch_id, "epoch": epoch,
                             "idempotency_key": key,
                             "rationale": rationale})
-            self.kg.db.commit()
+            self.store.db.commit()
             return {"cluster_id": c["id"], "decision": "reserved",
-                    "work_id": wid, "epoch": epoch,
+                    "dispatch_id": dispatch_id, "epoch": epoch,
                     "idempotency_key": key, "reused_reservation": False}
         except Exception:
-            self.kg.db.rollback()
+            self.store.db.rollback()
             raise
 
     def dispatch(self, cluster_id, title, rationale,
@@ -623,9 +583,9 @@ class ConsolidatorTools:
         if reserved.get("error") or \
                 reserved.get("decision") == "already_open":
             return reserved
-        wid = reserved["work_id"]
+        dispatch_id = reserved["dispatch_id"]
         # Payload carries reserved key; remote creation is idempotent.
-        payload = self.kg.dispatch_payload(wid)
+        payload = self.store.dispatch_payload(dispatch_id)
         payload["idempotency_key"] = reserved["idempotency_key"]
         payload["cluster_id"] = reserved["cluster_id"]
         if self.workflow is None:
@@ -635,16 +595,10 @@ class ConsolidatorTools:
         created = self.workflow.create_workflow_item(payload)
         if after_remote_create is not None:
             after_remote_create(created)  # crash-injection hook for tests
-        ok = self.kg.dispatch_work(wid, created["workflow_id"],
-                                   rationale=rationale)
-        # dispatch_work recomputes epoch/key from cluster guid; align
-        # reservation fields with the now-open workflow.
-        self.kg.db.execute(
-            "UPDATE clusters SET dispatch_reserved_epoch=NULL,"
-            "dispatch_reserved_key=NULL,dispatch_reserved_at=NULL "
-            "WHERE id=?", (reserved["cluster_id"],))
+        ok = self.store.record_dispatch(
+            dispatch_id, created["workflow_id"])
         self._mark_decided(reserved["cluster_id"], "dispatched")
-        self.kg.db.commit()
+        self.store.db.commit()
         return {**reserved, "client_id": reserved["idempotency_key"],
                 "dispatched": ok,
                 "workflow_id": created["workflow_id"],
@@ -686,7 +640,7 @@ class ConsolidatorTools:
                 sort_keys=True, default=str).encode()).hexdigest()[:24]
 
         def save_receipt(receipt, op):
-            self.kg.db.execute(
+            self.store.db.execute(
                 "INSERT INTO consolidation_operations(op_id,batch_id,"
                 "op_index,kind,payload_json,status,result_json,"
                 "created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?) "
@@ -697,8 +651,8 @@ class ConsolidatorTools:
                  receipt["kind"], json.dumps(op, default=str),
                  receipt["status"],
                  json.dumps(receipt, default=str),
-                 self.kg.now(), self.kg.now()))
-            self.kg.db.commit()
+                 self.store.now(), self.store.now()))
+            self.store.db.commit()
 
         def resolve_target(op):
             target = op.get("target") or op.get("cluster_id") or \
@@ -724,7 +678,7 @@ class ConsolidatorTools:
                 if oid in assigned_in_batch:
                     raise ValueError(
                         f"observation {oid} assigned twice in batch")
-                row = self.kg.db.execute(
+                row = self.store.db.execute(
                     "SELECT status,cluster_id FROM observations "
                     "WHERE id=?", (oid,)).fetchone()
                 if not row or row[0] != "active":
@@ -741,7 +695,7 @@ class ConsolidatorTools:
             receipt = {"op_id": op_id, "batch_id": batch_id,
                        "index": index, "kind": kind,
                        "ref": op.get("ref"), "status": "pending"}
-            existing = self.kg.db.execute(
+            existing = self.store.db.execute(
                 "SELECT status,result_json FROM "
                 "consolidation_operations WHERE op_id=?",
                 (op_id,)).fetchone()
@@ -847,7 +801,7 @@ class ConsolidatorTools:
                         status="pending",
                         cluster_id=reserved["cluster_id"],
                         decision=reserved.get("decision"),
-                        work_id=reserved.get("work_id"),
+                        dispatch_id=reserved.get("dispatch_id"),
                         epoch=reserved.get("epoch"),
                         idempotency_key=reserved.get("idempotency_key"),
                         workflow_id=reserved.get("workflow_id"),
@@ -931,15 +885,7 @@ class ConsolidatorTools:
     def call(self, name, args):
         args = dict(args or {})
         fn = getattr(self, name, None)
-        if name == "apply_consolidation" and not self.batching:
-            result = {"error": "batching disabled in single-action mode"}
-        elif name == "submit_decisions" and not self.batching and \
-                len(args.get("decisions") or []) != 1:
-            result = {"error": "single-action mode requires exactly "
-                      "one decision",
-                      "error_category": "invalid_envelope",
-                      "receipts": []}
-        elif name not in TOOL_SPECS or fn is None or name == "finish":
+        if name not in TOOL_SPECS or fn is None or name == "finish":
             result = {"error": f"unknown tool {name}"}
         else:
             try:
@@ -981,22 +927,18 @@ class AgenticConsolidator:
     The runner prepares context once, then lets the agent choose
     retrieval or structured decisions.  Resource ceilings are runner
     configuration, stated to the agent outside the canonical playbook.
-    batching=False is the single-decision comparison mode with the
-    same recovery semantics.
     """
 
-    def __init__(self, kg, model, workflow_system=None,
+    def __init__(self, store, model, workflow_system=None,
                  max_unclustered=20, max_tool_calls=60,
                  max_model_calls=60, token_budget=120000,
-                 playbook=None, batching=True, max_pending=None,
+                 playbook=None, max_pending=None,
                  summary_context_limit=32, history_max_chars=20000,
                  max_parse_retries=2, pass_index=0, run_id=None,
                  output_token_limit=None):
-        self.kg = kg
+        self.store = store
         self.model = model
-        self.tools = ConsolidatorTools(kg, workflow_system)
-        self.tools.batching = batching
-        self.batching = batching
+        self.tools = ConsolidatorTools(store, workflow_system)
         self.max_unclustered = max_unclustered
         self.max_pending = max_pending or max_unclustered
         self.max_tool_calls = max_tool_calls
@@ -1009,23 +951,23 @@ class AgenticConsolidator:
         self.run_id = run_id or f"run:{uuid.uuid4()}"
         self.output_token_limit = output_token_limit or getattr(
             model, "max_tokens", None)
-        self.playbook = playbook or (
-            PLAYBOOK if batching else SINGLE_ACTION_PLAYBOOK)
+        self.playbook = playbook or PLAYBOOK
 
     def _batch(self):
-        rows = self.kg.db.execute(
-            "SELECT id,text,author,created_at,entity_id,repository,"
-            "file_path,directory_path,revision,location_kind FROM "
+        rows = self.store.db.execute(
+            "SELECT id,text,author,created_at,repository,"
+            "path,revision,location_kind,line_range,symbol,"
+            "task_context FROM "
             "observations WHERE status='active' AND cluster_id IS NULL "
             "ORDER BY created_at,id LIMIT ?",
             (self.max_unclustered,)).fetchall()
-        total = self.kg.db.execute(
+        total = self.store.db.execute(
             "SELECT COUNT(*) FROM observations WHERE status='active' "
             "AND cluster_id IS NULL").fetchone()[0]
         return [dict(r) for r in rows], total
 
     def _awaiting_ids(self):
-        return [r[0] for r in self.kg.db.execute(
+        return [r[0] for r in self.store.db.execute(
             "SELECT id FROM clusters WHERE decision_state='awaiting' "
             "AND status='open' AND dispatch_reserved_key IS NULL AND "
             "(workflow_state IS NULL OR workflow_state='completed') "
@@ -1033,7 +975,7 @@ class AgenticConsolidator:
             "LIMIT ?", (self.max_pending,))]
 
     def _reserved_rows(self):
-        return self.kg.db.execute(
+        return self.store.db.execute(
             "SELECT * FROM clusters WHERE "
             "dispatch_reserved_key IS NOT NULL ORDER BY "
             "dispatch_reserved_at,id").fetchall()
@@ -1044,9 +986,9 @@ class AgenticConsolidator:
         if self.tools.workflow is None:
             return recovered
         for row in self._reserved_rows():
-            title_row = self.kg.db.execute(
-                "SELECT title FROM work_items WHERE id=?",
-                (row["work_id"],)).fetchone()
+            title_row = self.store.db.execute(
+                "SELECT title FROM dispatches WHERE id=?",
+                (row["dispatch_id"],)).fetchone()
             title = title_row[0] if title_row else \
                 row["representative_text"]
             rationale = row["dispatch_decision_reason"] or \
@@ -1071,14 +1013,14 @@ class AgenticConsolidator:
                             unresolved_ids=()):
         remaining_obs = [oid for oid in batch_ids
                          if oid not in unresolved_ids and
-                         not self.kg.db.execute(
+                         not self.store.db.execute(
                              "SELECT cluster_id FROM observations "
                              "WHERE id=?", (oid,)).fetchone()[0]]
         scope_clusters = set(selected_awaiting) | \
             self.tools.affected_cluster_ids
         awaiting, reserved = [], []
         for cid in sorted(scope_clusters):
-            row = self.kg.db.execute(
+            row = self.store.db.execute(
                 "SELECT decision_state,dispatch_reserved_key,status,"
                 "workflow_state FROM clusters WHERE id=?",
                 (cid,)).fetchone()
@@ -1117,7 +1059,7 @@ class AgenticConsolidator:
                         self.tools.prior_workflow_outcomes(item["id"])
         awaiting_items = []
         for cid in selected_awaiting:
-            row = self.kg.db.execute(
+            row = self.store.db.execute(
                 "SELECT * FROM clusters WHERE id=?", (cid,)).fetchone()
             if row:
                 awaiting_items.append(self.tools._compact_summary(row))
@@ -1181,7 +1123,7 @@ class AgenticConsolidator:
                 batch_ids, selected_awaiting, unresolved_ids)
             return {
                 "run_id": self.run_id, "pass_index": self.pass_index,
-                "batch": batch_ids, "batching": self.batching,
+                "batch": batch_ids,
                 "deferred_unclustered": max(
                     0, total_unclustered - len(batch)),
                 "remaining_unclustered_in_batch":
@@ -1210,8 +1152,6 @@ class AgenticConsolidator:
             return result(None, "idle: no outstanding work")
 
         tool_specs = dict(TOOL_SPECS)
-        if not self.batching:
-            tool_specs.pop("apply_consolidation", None)
         read_tools = {"counts", "list_cluster_summaries",
                       "search_meaning", "search_keyword",
                       "inspect_cluster", "inspect_observation",
@@ -1230,7 +1170,7 @@ class AgenticConsolidator:
                 "remaining_observation_ids"]]
             awaiting_items = []
             for cid in scoped["awaiting_cluster_ids"]:
-                row = self.kg.db.execute(
+                row = self.store.db.execute(
                     "SELECT * FROM clusters WHERE id=?",
                     (cid,)).fetchone()
                 if row:
@@ -1426,7 +1366,3 @@ class AgenticConsolidator:
             diagnostics.append(diagnostic)
         return result(paused, summary)
 
-
-# Backwards-compatible private alias; canonical implementation is
-# contract.summarize_result.
-_summarize_result = summarize_result

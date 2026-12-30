@@ -11,8 +11,9 @@ A. Agent-selected retrieval/dispatch:
    cluster IDs, dispatch/defer decisions and rationales are saved.
 
 Scripted mode: a stronger agent authors the action sequence
-(labelled honestly).  Local-model mode: the local model chooses tools
-itself through the same loop -- that is the local-agent evidence.
+(labelled honestly; executor evidence only).  Model mode: a
+configured OpenAI-compatible model chooses tools itself through the
+same loop -- that is inference evidence.
 """
 from __future__ import annotations
 
@@ -25,42 +26,40 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 POC = os.path.dirname(HERE)
 sys.path.insert(0, POC)
-sys.path.insert(0, os.path.join(POC, "scripts"))
-import kg as kgmod  # noqa: E402
-import lite  # noqa: E402
-from lite.agentic import AgenticConsolidator, ScriptedModel  # noqa: E402
-from lite.dummy_workflow import DummyWorkflowSystem  # noqa: E402
+from lite import (  # noqa: E402
+    AgenticConsolidator, DummyWorkflowSystem, LiteStore,
+    OpenAICompatibleAdapter, ScriptedModel, get_embedder)
+from lite.agentic import ConsolidatorTools  # noqa: E402
 
 
-def seed_cluster(kg, tools, oid, text, author, summary):
-    kg.observe(oid, text, author)
+def seed_cluster(store, tools, oid, text, author, summary):
+    store.observe(oid, text, author)
     created = tools.create_cluster(oid, summary, "seed fixture")
     tools.defer(created["id"], "seed fixture: pre-existing decision")
     return created["id"]
 
 
 def small_fixture(model_factory, embedder):
-    kg = lite.LiteKG(":memory:", embedder)
-    kg.set_clock("2027-01-01T12:00:00+00:00")
-    from lite.agentic import ConsolidatorTools
-    tools = ConsolidatorTools(kg)
+    store = LiteStore(":memory:", embedder)
+    store.set_clock("2027-01-01T12:00:00+00:00")
+    tools = ConsolidatorTools(store)
     cid = seed_cluster(
-        kg, tools, "seed:1",
+        store, tools, "seed:1",
         "nothing appears to be reading legacy_status_code",
         "agent:seed", "legacy_status_code appears unread")
-    kg.observe("obs:a", "legacy_status_code looks unused now",
+    store.observe("obs:a", "legacy_status_code looks unused now",
                "agent:a")
-    kg.observe("obs:b", "no remaining consumers of the old status flag",
+    store.observe("obs:b", "no remaining consumers of the old status flag",
                "agent:b")
     workflow = DummyWorkflowSystem()
     model = model_factory("small", {"cluster_id": cid})
     result = AgenticConsolidator(
-        kg, model, workflow_system=workflow,
+        store, model, workflow_system=workflow,
         max_unclustered=10).run()
-    cluster = kg.get_cluster(cid)
+    cluster = store.get_cluster(cid)
     checks = {
         "paraphrases_grouped": all(
-            o["cluster_id"] == cid for o in kg.list_observations()
+            o["cluster_id"] == cid for o in store.list_observations()
             if o["id"] in ("obs:a", "obs:b")),
         "zero_semantic_searches": not any(
             c["tool"] == "search_meaning"
@@ -78,57 +77,56 @@ def small_fixture(model_factory, embedder):
 
 
 def large_fixture(model_factory, embedder, n_noise=60):
-    kg = lite.LiteKG(":memory:", embedder)
-    kg.set_clock("2027-01-01T12:00:00+00:00")
-    from lite.agentic import ConsolidatorTools
-    tools = ConsolidatorTools(kg)
+    store = LiteStore(":memory:", embedder)
+    store.set_clock("2027-01-01T12:00:00+00:00")
+    tools = ConsolidatorTools(store)
     buried = None
     for i in range(n_noise):
         cid = seed_cluster(
-            kg, tools, f"seed:noise-{i}",
+            store, tools, f"seed:noise-{i}",
             f"module_{i} has a stale comment about old behavior {i}",
             "agent:seed", f"stale comment in module_{i}")
         if i == 37:
             buried = seed_cluster(
-                kg, tools, "seed:buried",
+                store, tools, "seed:buried",
                 "the retry queue silently drops jobs when the disk "
                 "fills", "agent:seed",
                 "retry queue silently drops jobs on disk full")
     weak = seed_cluster(
-        kg, tools, "seed:weak-0",
+        store, tools, "seed:weak-0",
         "the settings page icon is slightly misaligned",
         "agent:seed", "settings icon slightly misaligned")
     for i in range(1, 6):
         oid = f"seed:weak-{i}"
-        kg.observe(oid, f"settings icon alignment looks off by a "
+        store.observe(oid, f"settings icon alignment looks off by a "
                         f"pixel (report {i})", f"agent:weak-{i}")
         tools.join_cluster(oid, weak, "seed repeated weak signal")
     tools.defer(weak, "seed fixture: weak signal previously deferred")
     # Batch: buried paraphrase, opposing claim, high-impact singleton.
-    kg.observe("obs:buried",
+    store.observe("obs:buried",
                "when storage fills up, queued retries vanish without "
                "any error", "agent:x")
-    kg.observe("obs:opposing",
+    store.observe("obs:opposing",
                "the retry queue must keep dropping jobs on disk full; "
                "that backpressure is intentional and load-bearing",
                "agent:y")
-    kg.observe("obs:weak-new",
+    store.observe("obs:weak-new",
                "settings icon is still off by about a pixel",
                "agent:weak-new")
-    kg.observe("obs:singleton",
+    store.observe("obs:singleton",
                "the auth token cache never expires revoked tokens; "
                "revoked sessions stay valid indefinitely", "agent:z")
     workflow = DummyWorkflowSystem()
     model = model_factory("large", {"buried": buried, "weak": weak})
     result = AgenticConsolidator(
-        kg, model, workflow_system=workflow,
+        store, model, workflow_system=workflow,
         max_unclustered=10, max_tool_calls=80,
         max_model_calls=80).run()
-    obs = {o["id"]: o for o in kg.list_observations(limit=500)}
-    buried_cluster = kg.get_cluster(buried)
-    weak_cluster = kg.get_cluster(weak)
+    obs = {o["id"]: o for o in store.list_observations(limit=500)}
+    buried_cluster = store.get_cluster(buried)
+    weak_cluster = store.get_cluster(weak)
     singleton_cluster_id = obs["obs:singleton"]["cluster_id"]
-    singleton = kg.get_cluster(singleton_cluster_id) \
+    singleton = store.get_cluster(singleton_cluster_id) \
         if singleton_cluster_id else {}
     checks = {
         "buried_match_found": obs["obs:buried"]["cluster_id"] == buried,
@@ -268,39 +266,47 @@ def scripted_factory(name, ids):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--judge", default="scripted",
-                    choices=["scripted", "local"])
-    ap.add_argument("--model", default="hash")
-    ap.add_argument("--out")
-    ap.add_argument("--output-tokens", type=int, default=8000)
-    args = ap.parse_args(argv)
-    embedder = kgmod.get_embedder(args.model)
-    if args.judge == "scripted":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--mode", default="scripted",
+                        choices=["scripted", "model"],
+                        help="scripted is executor evidence; model "
+                             "uses a configured endpoint")
+    parser.add_argument("--embedding-model", default="hash",
+                        help="hash (offline, non-semantic) or a "
+                             "sentence-transformers model name")
+    parser.add_argument("--base-url",
+                        default=os.environ.get("CERES_LITE_BASE_URL"))
+    parser.add_argument("--model",
+                        default=os.environ.get("CERES_LITE_MODEL"))
+    parser.add_argument("--api-key-env", default="CERES_LITE_API_KEY")
+    parser.add_argument("--out")
+    parser.add_argument("--output-tokens", type=int, default=8000)
+    args = parser.parse_args(argv)
+    embedder = get_embedder(args.embedding_model)
+    if args.mode == "scripted":
         factory = scripted_factory
-        reports = [small_fixture(factory, embedder),
-                   large_fixture(factory, embedder)]
     else:
-        from lite.runtime_adapter import OpenAICompatibleAdapter
-        judge = kgmod.get_judge("local")
-        judge.start()
-        try:
-            factory = lambda name, ids: OpenAICompatibleAdapter(  # noqa: E731
-                max_tokens=args.output_tokens)
-            reports = [small_fixture(factory, embedder),
-                       large_fixture(factory, embedder)]
-        finally:
-            judge.close()
-    out = {"judge": args.judge, "embedding_model": args.model,
+        if not args.base_url or not args.model:
+            parser.error(
+                "model mode requires --base-url/--model or "
+                "CERES_LITE_BASE_URL/CERES_LITE_MODEL")
+        factory = lambda name, ids: OpenAICompatibleAdapter(  # noqa: E731
+            base_url=args.base_url, model=args.model,
+            api_key=os.environ.get(args.api_key_env),
+            max_tokens=args.output_tokens)
+    reports = [small_fixture(factory, embedder),
+               large_fixture(factory, embedder)]
+    out = {"mode": args.mode,
+           "embedding_model": args.embedding_model,
            "fixtures": reports,
            "all_checks_pass": all(
                all(r["checks"].values()) for r in reports)}
     text = json.dumps(out, indent=1, default=str)
     if args.out:
-        with open(args.out, "w") as fh:
-            fh.write(text)
+        with open(args.out, "w") as handle:
+            handle.write(text)
     print(json.dumps({
-        "judge": args.judge,
+        "mode": args.mode,
         "all_checks_pass": out["all_checks_pass"],
         "fixtures": [{"fixture": r["fixture"], "checks": r["checks"],
                       "model_calls": r["result"]["model_calls"],

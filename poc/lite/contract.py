@@ -82,13 +82,6 @@ only when scoped outstanding work is decided or explicitly unresolved.
 No prose outside the JSON object.
 """
 
-SINGLE_ACTION_PLAYBOOK = PLAYBOOK.replace(
-    "submit the decisions together in one\n  submit_decisions action. "
-    "Size the submission adaptively to the\n  evidence and the output "
-    "budget stated outside this playbook.",
-    "submit one decision at a time in this comparison mode.").replace(
-    "For decisions, submit one structured decision per issue:",
-    "For a decision, submit exactly one structured decision:")
 
 TOOL_SPECS = {
     "counts": "counts() -> observation/cluster/workflow counts by state",

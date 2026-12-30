@@ -57,7 +57,7 @@ class DummyWorkflowSystem:
             [wf["payload"].get("representative") or ""] +
             [o.get("text", "") for o in
              wf["payload"].get("supporting_observations", [])] +
-            [str(d) for d in wf["payload"].get("disputes", [])]).lower()
+            [str(d) for d in wf["payload"].get("competing_clusters", [])]).lower()
         if re.search(r"permanent|must be kept|do not remove|"
                      r"still reads|still read", text):
             outcome = {"state": "completed", "disposition": "no_action",
@@ -82,41 +82,41 @@ class DummyWorkflowSystem:
                 "next_review_at": wf.get("next_review_at")}
 
 
-def dispatch_cluster(kg, work_id, workflow_system, rationale=None,
-                     at=None, after_remote_create=None):
-    """Cluster-owned dispatch: reserve epoch/key atomically on the
-    cluster BEFORE the remote call, reuse after crash/restart, then
-    create the workflow item idempotently and record association.
-    Two work rows for one cluster cannot create two workflows."""
-    row = kg.db.execute(
-        "SELECT cluster_id,title FROM work_items WHERE id=?",
-        (work_id,)).fetchone()
+def dispatch_cluster(store, dispatch_id, workflow_system,
+                     rationale=None, after_remote_create=None):
+    """Create/record the workflow for one reserved dispatch.
+
+    The dispatch row and cluster reservation must already exist.
+    Replaying after a crash reuses the same idempotency key, so the
+    workflow system returns the existing workflow instead of creating
+    a duplicate.
+    """
+    row = store.db.execute(
+        "SELECT cluster_id,title,rationale FROM dispatches WHERE id=?",
+        (dispatch_id,)).fetchone()
     if row is None:
-        return {"dispatched": False, "error": "no such work item"}
-    if row["cluster_id"]:
-        from lite.agentic import ConsolidatorTools
-        tools = ConsolidatorTools(kg, workflow_system)
-        return tools.dispatch(
-            row["cluster_id"], row["title"],
-            rationale or "consolidator dispatch judgment",
-            after_remote_create=after_remote_create)
-    payload = kg.dispatch_payload(work_id)
-    created = workflow_system.create_workflow_item(payload)
-    if after_remote_create is not None:
-        after_remote_create(created)
-    ok = kg.dispatch_work(work_id, created["workflow_id"], at=at,
-                          rationale=rationale)
-    return {"dispatched": ok, **created, "payload": payload}
+        return {"dispatched": False, "error": "no such dispatch"}
+    try:
+        from .agentic import ConsolidatorTools
+    except ImportError:  # direct module import
+        from agentic import ConsolidatorTools
+    tools = ConsolidatorTools(store, workflow_system)
+    return tools.dispatch(
+        row["cluster_id"], row["title"],
+        rationale or row["rationale"] or
+        "consolidator dispatch judgment",
+        after_remote_create=after_remote_create)
 
 
-def apply_outcome(kg, work_id, outcome, actor="workflow-system",
-                  at=None):
-    """Callback/poll result -> cluster state."""
+def apply_outcome(store, dispatch_id, outcome,
+                  actor="workflow-system", at=None):
+    """Record a workflow callback/poll result against a dispatch."""
     state = outcome["state"]
     if state == "open":
-        return {"work_id": work_id, "workflow_state": "open"}
-    return kg.record_external_outcome(
-        work_id, state, actor, disposition=outcome.get("disposition"),
+        return {"dispatch_id": dispatch_id, "workflow_state": "open"}
+    return store.record_workflow_outcome(
+        dispatch_id, state, actor,
+        disposition=outcome.get("disposition"),
         reason=outcome.get("reason"),
         next_review_at=outcome.get("next_review_at"), at=at)
 

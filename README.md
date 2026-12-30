@@ -1,98 +1,139 @@
-# Knowledge Graph Exploration
+# Ceres Lite
 
-> "The golden example is feature flags being added to the system. Then a
-> generic observation database that can be mined for other maintenance
-> ideas that generate additional work items." — the maintainer
+Ceres Lite is a reference implementation for coordinating maintenance
+work discovered independently by many agents.
 
-Can agents maintain a shared knowledge graph of maintenance work — the
-well-defined kind (feature-flag removal, keyed by canonical ID) and the
-fuzzy kind (observations agents stumble on during daily work) — without
-duplicating, contradicting, or losing what they learn?
+Agents notice issues while doing other work: dead code, stale flags,
+missing expiry, misleading comments, a helper nobody calls. If every
+agent immediately creates a task, the result is duplicates and noise.
+If observations are discarded, independent rediscovery never becomes
+evidence. Ceres Lite keeps the middle layer:
 
-**Direction (Dec 29, 2026): Ceres Lite is the project.** Full Ceres
-is done as a direction and remains as lessons learned / evidence
-([`docs/LESSONS-LEARNED.md`](docs/LESSONS-LEARNED.md)); do not
-continue the full-Ceres architecture. Start with the Lite one-pager
-[`docs/LITE-ONE-PAGER.md`](docs/LITE-ONE-PAGER.md), design
-[`docs/LITE-DESIGN.md`](docs/LITE-DESIGN.md), implementation/evidence
-[`docs/LITE.md`](docs/LITE.md), code `poc/lite/`, demo
-`python3 poc/lite/demo.py`.
-
-**Historical full-Ceres design: [`docs/DESIGN.md`](docs/DESIGN.md)** — the full design:
-golden example, embedding evidence, architecture (structured ingestion,
-cheap write path, read path, offline mining sweep), data model
-(entities / observations / work items / typed edges), worked examples
-(deprecated field, permanent knob, wait-30-days, blocked-on-migration),
-judge economics, open questions.
-
-## Mission: executable specification (locked in Dec 29, 2026)
-
-Ceres is a **validated reference implementation / executable
-specification**. The P0 — and the point at which the mission
-concludes — is an artifact that:
-
-1. **Proves the architecture** end to end (structured golden path +
-   fuzzy observation mining sharing one graph).
-2. **Measures practicality**: inference economics by role, latency,
-   failure behavior, idempotence — with dated simulation evidence,
-   not assertions.
-3. **Eliminates load-bearing ambiguities**: every design question
-   that would change an implementer's decisions is answered in the
-   docs or explicitly parked with the evidence for/against.
-4. **Packages the evidence and design rationale** so a real
-   implementer can rewrite the system for their own stack (the
-   expected path: a hyper-customized internal stack will not run
-   this code as-is, and is not asked to).
-
-Explicitly **out of scope** unless separately approved: packaging,
-installation, downloadable-library concerns, stable public APIs,
-hosted-service/product polish, and making Ceres run as-is for
-adopters. Optimize instead for invariants, algorithms, schemas,
-simulations, failure modes, inference economics, and portability
-rationale. Going further than the executable specification is not
-opposed — it is simply outside the current mission.
-
-## What's in here
-
-- **`docs/DESIGN.md`** — design doc, readable cold.
-- **`docs/DATABASE.md`** — thorough database reference: schema, invariants, lifecycles, edge types, worked row-level examples.
-- **`docs/EVIDENCE-AND-GAPS.md`** — what is proven, what is merely
-  plausible, severe unproven risks, and what would falsify the
-  approach. Read before citing any score.
-- **`docs/TEST-COVERAGE.md`** — flow-by-flow coverage matrix and prioritized e2e gaps.
-- **`constellation-lab/`** — the embedding experiment: can MiniLM/BGE find
-  the same work twice? Answer: embeddings find the topic cluster
-  (Recall@10 ~100%) but the opposite recommendation usually outranks the
-  true duplicate — similarity is aboutness, not intent. Embeddings =
-  candidate generator; an LLM judge = dedup decider. See
-  `constellation-lab/RESULTS.md`, including the extended model comparison.
-- **`poc/`** — working proof of concept: SQLite graph, structured flag
-  sync (golden path), generic observation DB, mining sweep with a
-  pluggable judge (local LocalModel tested), derived work items with
-  structured preconditions, before/after graph UI. See `poc/README.md`.
-  This is **full Ceres**, the exploratory reference implementation:
-  general graph, six core edge types plus descriptive edges,
-  splitter/triage/miner/sweep roles. It discovered the load-bearing
-  invariants (atomic claims, provenance/source date, stale
-  suppression, generations, materiality-aware contradiction blocking,
-  claim leases, idempotent sweeps, verdict caching, loud degradation).
-- **`poc/lite/`** — **Ceres Lite**, the arbitrary-observation-first
-  simplified executable-spec candidate (Dec 29, 2026: the edge types
-  were overkill). Same repo, clearly separated folder — not a new
-  repo — because Lite is evaluated against full Ceres on identical
-  scenarios sharing the judge/embedder/harnesses in `poc/`. Entities
-  + atomic observations + candidate work + append-only event log;
-  relationships as fields/arrays/canonical pointers; one periodic
-  consolidator; judge only for ambiguous cases; false splits biased
-  over false merges; work items are candidates for an external
-  investigator/executor workflow. Design + comparison results:
-  [`docs/LITE.md`](docs/LITE.md) and the stigmergic-core design doc
-  [`docs/LITE-DESIGN.md`](docs/LITE-DESIGN.md), one-pager
-  [`docs/LITE-ONE-PAGER.md`](docs/LITE-ONE-PAGER.md); layout: `poc/lite/README.md`.
-
-## Run it
-
-```sh
-cd constellation-lab && .venv/bin/python lab.py && open graph.html
-cd ../poc && ../constellation-lab/.venv/bin/python demo.py && open graph.html
+```text
+independent agents
+  │  cheap, arbitrary, write-only observations
+  ▼
+Ceres Lite store ──► agentic consolidator
+  ▲                    │ clusters paraphrases
+  │                    │ preserves competing claims
+  │                    │ dispatches or defers with rationale
+  │                    ▼
+workflow outcomes ◄── generic workflow system
+                       investigates, certifies, executes
 ```
+
+The consolidator is an agent, not a fixed pipeline. It receives a
+bounded batch and truthfully-labelled context, chooses whether
+retrieval is needed, groups observations, and submits structured
+decisions. Python enforces the durable invariants: identity,
+receipts, cooldowns, one open workflow per cluster, and recovery.
+
+## Quickstart (offline)
+
+No model server, network, or third-party package is required:
+
+```bash
+python3 poc/lite/demo.py
+```
+
+Expected output:
+
+```text
+write obs:1 by agent:a (independent trace)
+write obs:2 by agent:b (independent trace)
+write obs:3 by agent:c (independent trace)
+write obs:4 by agent:a (independent trace)
+write obs:5 by agent:d (independent trace)
+linked knob-removal:JK-3003 exists=True cluster-of-one=True workflow_linked=False rerun already_inserted=True existing=obs:knob-jk3003
+consolidator mode=scripted model_calls=4 tool_calls=['submit_decisions', 'submit_decisions']
+  cluster status=open workflow=None decision=defer reinforcement=1 rep='JK-3003 is permanent, do not remove'
+  cluster status=open workflow=None decision=defer reinforcement=1 rep='JK-3003 knob removal candidate'
+  cluster status=dispatched workflow=open decision=dispatch reinforcement=1 rep='KDTreeImpl is dead code'
+    outcome=completed/done cluster_status=completed
+  cluster status=dispatched workflow=open decision=dispatch reinforcement=2 rep='legacy_status_code appears unread'
+    outcome=completed/done cluster_status=completed
+  cluster status=open workflow=None decision=defer reinforcement=1 rep='settings icon slightly misaligned'
+```
+
+The two paraphrases about `legacy_status_code` form one cluster with
+reinforcement 2 and dispatch once. The permanent-keep, cosmetic, and
+externally linked knob observations defer. The dummy workflow then
+records `completed/done` for both dispatched clusters; the cluster
+lines above are printed before those outcomes are applied, so their
+workflow state still reads `open`.
+
+Default mode is **scripted**: deterministic decisions exercise the
+store, contract, dispatch reservation, dummy workflow, and outcome
+recording. That is executor evidence only. It does not show that a
+model chooses well.
+
+## Tests and acceptance fixtures
+
+```bash
+python3 -m unittest poc.tests.test_ceres_lite
+python3 poc/lite/agentic_eval.py
+```
+
+The acceptance fixtures are also scripted by default. The small
+fixture groups paraphrases from complete summaries with zero semantic
+searches. The large fixture locates a buried match among noise
+clusters, preserves an opposing claim separately, dispatches a
+high-impact singleton, and defers a heavily repeated weak signal.
+
+## Model mode
+
+Point the demo or fixtures at an already-running OpenAI-compatible
+endpoint:
+
+```bash
+CERES_LITE_BASE_URL=https://api.example.com/v1 \
+CERES_LITE_MODEL=<served-model-id> \
+python3 poc/lite/demo.py --mode model \
+  --embedding-model BAAI/bge-m3
+
+CERES_LITE_BASE_URL=https://api.example.com/v1 \
+CERES_LITE_MODEL=<served-model-id> \
+python3 poc/lite/agentic_eval.py --mode model \
+  --embedding-model BAAI/bge-m3
+```
+
+Semantic embeddings are optional. Install them only for model mode or
+real retrieval:
+
+```bash
+python3 -m pip install -r requirements-optional.txt
+```
+
+The offline `hash` embedder is deterministic bag-of-words test
+scaffolding, explicitly non-semantic.
+
+## Documentation
+
+- [Design](docs/DESIGN.md) — concepts, invariants, lifecycle, and
+  what Ceres Lite deliberately does not own.
+- [Implementation guide](docs/IMPLEMENTATION.md) — code map, a
+  worked trace, restart/retry behavior, and what to replace when
+  porting.
+- [Evidence and limits](docs/EVIDENCE.md) — measured results,
+  scripted versus inference evidence, and open gaps.
+- [Coverage map](docs/COVERAGE-MAP.md) — accounting for the 134
+  pre-cleanup tests.
+- [Compact evidence data](poc/lite/evidence.json) — sanitized
+  numbers behind the evidence summary.
+
+## Scope
+
+This repository is an executable specification, not a hosted service
+or a stable library API. The durable core, canonical agent contract,
+and replaceable runtime adapter are the porting boundary. A real
+deployment is expected to adapt storage, model runtime, and workflow
+integration to its own stack while preserving the semantics.
+
+Earlier exploratory implementations and comparison harnesses were
+removed from the current checkout during cleanup. They remain in Git
+history at commit
+[`6025bcd4e4e63ae35588b2f2f80ea0363dbedf20`](https://github.com/bradforj287/Ceres/tree/6025bcd4e4e63ae35588b2f2f80ea0363dbedf20).
+
+## License
+
+MIT. See [LICENSE](LICENSE).

@@ -1,23 +1,6 @@
-# Python
 __pycache__/
 *.pyc
-.venv/
-venv/
-
-# Model caches / downloads
-.hf-cache/
-constellation-lab/.hf-cache/
-*.onnx
-*.safetensors
-*.bin
-
-# Runtime state: graph DBs, snapshots, generated UI/results
 *.db
-poc/snapshot-*.json
-poc/graph.html
-poc/testcodebase/results/
-results/
-bakeoff-logs/
-
-# OS/editor
-.DS_Store
+*.db-shm
+*.db-wal
+demo-report.json
