@@ -48,8 +48,8 @@ scripted.
 |---|---|---|---|
 | Clean-contract frozen 31, three repeats | Inference / model agreement | Each 23/23 recognized; 0 duplicates; 0 false merges/splits; 0 competing collapsed; 0 outstanding; 2 calls; 15,917 / 15,407 / 15,415 tokens | 10 dispatched, 13 deferred each |
 | Raw one-prompt comparator | Inference / model agreement | 23/23; 0 duplicates; 1 call; 7,082 tokens | No dispatch policy |
-| Small acceptance fixture | Inference | All checks pass; paraphrases grouped from complete summaries; zero semantic searches; 3 calls | Dispatched |
-| Large acceptance fixture | Inference | All checks pass; buried match found; opposing claim preserved; singleton dispatched; repeated weak signal deferred; 5 calls | Mixed dispatch/defer as designed |
+| Small acceptance fixture | Inference | All checks pass; paraphrases grouped from complete summaries; zero semantic searches; 3 calls before cleanup, 2 calls in cleanup verification | Dispatched |
+| Large acceptance fixture | Inference | All checks pass; buried match found; opposing claim preserved; singleton dispatched; repeated weak signal deferred; 5 calls before cleanup, 4 calls in cleanup verification | Mixed dispatch/defer as designed |
 | Small/large acceptance fixtures | Scripted executor | All checks pass; small 2 scripted turns, large 10 scripted turns | As scripted |
 | Offline demo | Scripted executor | Paraphrases grouped; linked key idempotent; keep/cosmetic/linked deferred; dummy outcomes recorded | 2 dispatched, 3 deferred |
 
