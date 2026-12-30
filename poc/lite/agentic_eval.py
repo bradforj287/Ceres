@@ -71,8 +71,8 @@ def small_fixture(model_factory, embedder):
             c["tool"] == "search_meaning"
             for c in result["tool_calls"]),
         "summaries_in_prepared_context":
-            result["prepared_context"]["cluster_history"]["complete"]
-            and result["prepared_context"]["cluster_history"]["returned"] == 1,
+            result["prepared_context"]["active_clusters"]["complete"]
+            and result["prepared_context"]["active_clusters"]["returned"] == 1,
         "dispatched": cluster["workflow_state"] == "open",
     }
     return {"fixture": "small", "checks": checks, "result": result,

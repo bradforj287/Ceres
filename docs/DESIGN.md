@@ -56,12 +56,14 @@ The consolidator has two jobs:
 2. decide per affected cluster whether to dispatch, defer, or leave
    the issue explicitly unresolved.
 
-It is fully agentic within a bounded invocation. Prepared context
-states whether cluster history is complete, empty, or partial. The
-agent chooses retrieval strategy:
+It is fully agentic within a bounded invocation. It consolidates
+active clusters only. Prepared context states whether the
+active-cluster context is complete, empty, or partial; expired
+records are filtered before summaries, counts, ranking, totals,
+limits, and completeness. The agent chooses retrieval strategy:
 
-- if complete summaries fit, group paraphrases directly;
-- if history is large, use semantic or keyword retrieval to shortlist;
+- if complete active summaries fit, group paraphrases directly;
+- if the active set is large, use semantic or keyword retrieval to shortlist;
 - if a match is unclear, inspect original traces and prior outcomes.
 
 Embeddings retrieve candidates; they never decide equivalence.
@@ -72,7 +74,7 @@ things. The agent must separately ask:
 - same maintenance issue?
 - do the claims agree, or do they oppose each other?
 - how much independent support exists?
-- what happened in prior workflow epochs?
+- what happened in prior workflow epochs of this active cluster?
 - does this merit a workflow slot now?
 
 Bias false splits over false merges. A false split can be corrected
@@ -93,10 +95,16 @@ not act.
 Ceres Lite owns only:
 
 - observation traces;
-- cluster identity and reinforcement;
+- active cluster identity and reinforcement;
 - dispatch/defer judgment;
 - workflow association and epoch identity;
-- cooldown, suppression, recurrence, and outcome history.
+- cooldown, suppression, recurrence, and active outcome state;
+- final expiry and explicit archive retention.
+
+Matching, dispatch eligibility, and audit access are distinct. An
+active terminal cluster can accept fresh matching evidence while
+cooldown blocks dispatch. An expired cluster can be audited
+explicitly but cannot match, dispatch, or influence consolidation.
 
 ## Core objects
 
@@ -166,7 +174,7 @@ Only eligible work can start. Dispatch eligibility is enforced at
 dispatch time, not assumed from how a cluster was reached: the
 cluster must be in the pass's decision scope (selected for
 judgment, or created/joined with new evidence during the pass),
-not expired, not in cooldown, and — after a completed outcome —
+active, not in cooldown, and — after a completed outcome —
 reinforced by enough post-outcome observations. Editing a summary
 is not an operation and cannot make an unrelated cluster eligible.
 
@@ -209,50 +217,142 @@ Structured producers may attach an optional composite key:
 external_namespace + external_link_id
 ```
 
-Both fields are optional, but they are both-or-neither. The pair is
-unique. Observation insertion, dedicated cluster creation, and
-assignment commit atomically. Reinserting the same pair returns the
-existing observation idempotently; if a pre-atomicity database left
-that observation without its dedicated cluster, replay repairs the
-orphan without duplicating the trace. A newly inserted linked
-observation starts as a cluster of one awaiting judgment;
-independent unlinked traces can later join and reinforce it.
+Both fields are optional, but they are both-or-neither. At most one
+**active** observation owns the pair. Observation insertion,
+dedicated cluster creation, and assignment commit atomically. A
+newly inserted linked observation starts as a cluster of one awaiting
+judgment; independent unlinked traces can later join and reinforce it.
 
-The read API can traverse:
+The producer supplies a stable source-confirmation time
+(`confirmed_at`; `created_at` is accepted as that timestamp). A newer
+verified scan of the same active key refreshes freshness only: it
+advances `confirmed_at` and the cluster evidence deadline while
+preserving original text, source, creation time, membership, support
+count, author count, workflow state, suppression deadline, and
+decision state. Duplicate or older deliveries change nothing.
+Receipt time alone never makes an old scan fresh. Silence is normal:
+no missed-run action is taken, and ordinary lifecycle expiry applies.
+
+A rescan is not independent reinforcement and does not satisfy a
+post-outcome new-observation requirement. Tradeoff: a scanner that
+keeps confirming the same fact can keep a closed cluster visible
+indefinitely without triggering another workflow. That visibility is
+intentional—it prevents a duplicate identity bypassing suppression—
+but it is not dispatch evidence.
+
+After expiry, a fresh confirmation after the prior cutoff starts a
+new observation and dedicated cluster under the same key. Support,
+workflow state, and dispatch epochs do not transfer. A delayed
+delivery whose confirmation is at or before the prior expiry cutoff
+is stale and creates nothing. The active read API traverses:
 
 ```text
-namespace/link → observation → cluster → workflow state/disposition
+namespace/link → active observation → active cluster → workflow
 ```
 
-and list a namespace so a structured producer can manage progress.
-External identity is a layer on top of arbitrary observations, not a
-requirement for them and not the equivalence mechanism.
+Explicit archive APIs can list every historical identity under the
+key. External identity is a layer on top of arbitrary observations,
+not a requirement for them and not the equivalence mechanism.
 
-## Decay, suppression, and recurrence
+Weekly example: scans on January 1, 8, 15, and 22 produce one
+observation, one cluster, and one source of support. January 29 is
+missed. With no other activity the cluster expires April 22. A
+delayed retry of January 22 changes nothing. A new June 1 scan
+starts fresh.
 
-Decay is deliberately simple: timestamps and soft flags, not
-continuous strength equations.
+## Active-only lifecycle, decay, suppression, and recurrence
 
-Reference defaults:
+Expiry is final. Once a cluster expires, the consolidator cannot see
+it, reason over it, join it, dispatch it, defer it, or revive it.
+There is no revival tool, archived-match fallback, include-expired
+option, cross-cluster link, or planning layer. A returning issue
+starts with a new observation and cluster identity. Old rows remain
+for explicit historical review.
+
+Active means available for matching. Dispatch has additional
+conditions. A cluster can accept fresh observations while a workflow
+owns it or while cooldown blocks further work.
+
+| Situation | Can it expire? | Can it start a workflow? |
+|---|---|---|
+| Awaiting decision or deferred | Yes, when evidence TTL runs out. | Only on an eligible agent decision. A single strong report may suffice. |
+| Dispatch reserved | No. Reconcile the outstanding request first. | Retry only the reserved request with its existing key. |
+| Workflow `open` | No, even after months of silence. | No. Keep the existing workflow. |
+| Workflow `not_yet` | No. Review date does not end ownership. | No. Workflow resumes or closes the same workflow. |
+| `completed[no_action]` | After both TTL and 30-day cooldown. | While active, after cooldown and at least one new post-outcome observation, subject to judgment. |
+| `completed[done]` | After both TTL and 90-day suppression. | While active, after suppression and two new post-outcome observations, subject to judgment. |
+| Expired | Final. Archive only. | Never. Old ID is closed permanently. |
+
+### Two clocks and ownership
+
+- **Evidence clock:** first observation starts it; deadline is latest
+  qualifying evidence time + 90 days. Joining fresh evidence or a
+  valid external rescan can advance it. Reading, retrying, deferring,
+  reserving, or closing work cannot reset it.
+- **Workflow clock:** actual terminal outcome time + applicable
+  suppression window. New arrivals and later polls do not move it.
+- **Effective expiry:** with no reservation or live workflow, expire
+  at or after the later of evidence and suppression deadlines. If
+  both have passed, expiry wins before a new join. A timer never
+  dispatches work by itself.
+
+Reference defaults, configurable in the store:
 
 | Parameter | Default |
 |---|---:|
-| Cluster TTL | 90 days from latest member evidence |
+| Cluster TTL | 90 days from latest qualifying evidence |
 | `completed[no_action]` cooldown | 30 days |
-| `completed[done]` suppression/retention | 90 days |
+| `completed[done]` suppression | 90 days |
 | Post-`done` recurrence evidence | 2 new observations |
 
-Expired, dropped, and completed clusters retain history. Expiry is a
-soft flag; later evidence can revive a cluster. Physical deletion or
-archival is a separate retention policy, not part of the stigmergic
-core.
+Deadlines are effective without a sweep. Reads filter due records;
+mutation checks reject stale joins/dispatches/defers without partial
+change. A sweep records final state and member retirement, but
+correctness does not depend on sweep timing. Retired members stay
+assigned to their original cluster and never recycle as pending.
 
-After `completed[no_action]`, redispatch waits for cooldown and new
-post-outcome evidence. After `completed[done]`, recurrence requires
-the configured number of post-outcome observations. A `not_yet`
-workflow does not decay away while monitoring continues.
+Pending unclustered observations have an explicit backlog rule: they
+remain pending across restarts and deferred passes until clustered or
+until their own evidence deadline (`confirmed_at + TTL`), at which
+point they retire as archive rows with no cluster. They do not
+silently become fresh again.
 
-These defaults are reference values, not tuned constants.
+```text
+pending observation ──cluster──► active cluster ──dispatch──► reserved
+       │                              │  ▲                         │
+       └────────────── expiry         │  │ fresh evidence          ▼
+                                      │  │                    open/not_yet
+                                      ▼  │                         │
+                                   expired ◄── terminal + deadlines ┘
+                                      │
+                         fresh report └─► new observation/cluster ID
+```
+
+### Dated examples
+
+Dates are in 2027 at the same UTC time.
+
+**A. Original signal fades.** January 1: report forms C1 and
+dispatches epoch 1; evidence deadline April 1. January 5:
+`no_action`; no new dispatch before February 4. February 4: cooldown
+ends, C1 remains active. April 1: C1 and members leave the working
+set even if no sweep ran. May 10: identical fresh report creates C2,
+support one, no inherited outcome, first dispatch epoch 1.
+
+**B. Fresh evidence before expiry.** Same start, but March 10 a
+second observer confirms the issue. The report joins active C1,
+evidence deadline moves to June 8, cooldown has ended, recurrence is
+satisfied, and dispatch uses epoch 2.
+
+**C. Workflow waits beyond TTL.** C1 is `not_yet` in January. April 1
+passes; C1 remains active and owned, and a missed review date cannot
+authorize a second workflow. May 1 it closes `done`; suppression
+lasts until July 30. With no new evidence, C1 expires July 30. The
+elapsed April evidence deadline cannot cut suppression short.
+
+Keeping a cooling cluster visible prevents an identical report from
+creating a new ID and bypassing cooldown. It remains matchable until
+it actually expires.
 
 ## Opposing claims are ordinary observations
 
@@ -304,6 +404,8 @@ not discard it.
 
 Recovery rules:
 
+- expiry is recorded before candidate selection, and context is
+  rebuilt from live active records on every invocation/resume;
 - pending decisions are handled before new observations;
 - reserved dispatches reconcile before new model work;
 - malformed model output applies nothing and receives a delivered
@@ -317,17 +419,24 @@ Recovery rules:
 
 ## Query and observability
 
-Consolidators, workflow investigators, humans, and tooling can read:
+Consolidators read active records only:
 
-- clusters and observations by ID;
-- filtered cluster/observation lists;
-- semantic and keyword search;
-- exact whole-token identifier search over raw observations,
+- active clusters and observations by ID;
+- filtered active cluster/observation lists;
+- semantic and keyword search over active clusters;
+- exact whole-token identifier search over raw active observations,
   including pending/unclustered records, with pagination;
-- cluster history and workflow epochs;
-- prior workflow outcomes, including expired/suppressed clusters;
-- external-link existence, namespace lists, and full chain;
+- prior workflow outcomes for an active cluster, including
+  suppression state;
+- active external-link existence, namespace lists, and chain;
 - outstanding unclustered, awaiting, and reserved counts.
+
+Workflow investigators refresh active evidence through those reads.
+Humans and audit tooling may additionally use explicit archive APIs
+for expired clusters/observations, external-link identities, cluster
+history events, and workflow epochs. Archive access is outside the
+consolidator tool surface and cannot feed expired candidates back
+into a prompt.
 
 Observers are the exception: write-only with respect to Ceres Lite.
 

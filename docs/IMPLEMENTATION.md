@@ -34,7 +34,7 @@ bidirectional relationship.
 | File | Responsibility |
 |---|---|
 | `poc/lite/__init__.py` | Explicit public interface; `LiteStore` and `AgenticConsolidator` are the entry points |
-| `poc/lite/core.py` | SQLite durable store: observations, clusters, dispatches, receipts, events, read API, outcomes |
+| `poc/lite/core.py` | SQLite durable store: active lifecycle, observations, clusters, dispatches, receipts, events, active/archive read APIs, outcomes |
 | `poc/lite/contract.py` | Runtime-neutral playbook, tool specs, decision schema, envelope validation, truthful result/history compaction |
 | `poc/lite/agentic.py` | Consolidator tools and bounded agent loop; atomic grouping/dispatch operations and recovery |
 | `poc/lite/runtime_adapter.py` | OpenAI-compatible model adapter; structured JSON and native tool-call decoding; diagnostics |
@@ -54,17 +54,23 @@ current checkout.
 The SQLite schema has five tables:
 
 - `observations` — immutable traces, location, external key,
-  embedding, cluster assignment;
+  embedding, cluster assignment, confirmation/expiry timestamps;
 - `clusters` — durable signal identity, representative, decision and
-  workflow state, cooldown/expiry;
+  workflow state, evidence/suppression/effective expiry;
 - `dispatches` — one row per cluster workflow epoch;
 - `consolidation_operations` — batch operation receipts;
 - `events` — append-only audit history.
 
+See [Database](DATABASE.md) for the actual schema, every column,
+defaults/nullability, indexes, status values, timestamp sources,
+transaction boundaries, row changes, and migration.
+
 New databases have no cluster-relationship table. Opening a
 pre-simplification database leaves any legacy competition table and
-rows untouched; current code neither reads nor writes them, and
-prior observations/dispatch/workflow history remains available.
+rows untouched; current code neither reads nor writes them. Opening a
+pre-lifecycle database adds confirmation/expiry columns and replaces
+lifetime external-key uniqueness with an active-only partial unique
+index while preserving history.
 
 Opening a database with embeddings from a different model than the
 configured embedder is refused. Mixing embedding spaces silently
@@ -81,12 +87,13 @@ linked observation. The important path is:
    now”.
 3. Neither writer reads the store or receives a duplicate hint.
 4. A linked `knob-removal:JK-3003` observation creates a cluster of
-   one awaiting judgment. Reinserting the same composite key returns
-   the existing observation.
+   one awaiting judgment. Reinserting the same composite key without
+   a newer source confirmation returns the existing observation and
+   refreshes nothing.
 5. The first consolidator pass decides the pending linked cluster:
    defer, because the structured flow owns the next step.
 6. The second pass receives the five unclustered observations plus
-   complete cluster history. It submits structured decisions
+   complete active-cluster context. It submits structured decisions
    together:
    - create one `legacy_status_code` cluster from both paraphrases
      and dispatch;
@@ -98,8 +105,9 @@ linked observation. The important path is:
 8. The dummy workflow creates one workflow per client ID. Replaying
    the same payload returns the existing workflow.
 9. Investigation outcomes are recorded against dispatch IDs. Both
-   dispatched clusters become `completed[done]` with suppression
-   state and retained history.
+   dispatched clusters become `completed[done]`, remain matchable
+   through suppression, and eventually expire finally. Their rows
+   then remain archive-only.
 
 Run it:
 
@@ -114,22 +122,29 @@ Without `--out`, the demo uses an in-memory store.
 
 `AgenticConsolidator.run()`:
 
-1. reconciles reserved dispatches with the workflow system, without
-   model calls;
-2. selects awaiting-judgment clusters before new observations;
-3. otherwise selects a bounded batch of unclustered observations;
-4. prepares context with explicit completeness:
+1. records expiry already effective, then reconciles reserved
+   dispatches with the workflow system, without model calls;
+2. selects active awaiting-judgment clusters before new observations;
+3. otherwise selects a bounded batch of active unclustered
+   observations;
+4. prepares context from live records with explicit completeness:
    - selected observations;
    - awaiting clusters;
    - reserved dispatch cluster IDs;
-   - cluster-history state: complete, empty, or partial;
+   - active-cluster context: complete, empty, or partial;
    - outstanding counts and remaining budgets;
 5. asks the model for exactly one JSON action per turn;
-6. executes read tools or structured decisions through
+6. executes active read tools or structured decisions through
    `ConsolidatorTools`;
 7. rejects premature `finish` while scoped work remains;
 8. pauses explicitly on model, tool, token, batch, pending, or parse
    limits.
+
+Resume rebuilds context from live active records. No saved prompt,
+cached result, or prior tool history is reused across invocations,
+so retired candidates cannot re-enter through resume state. Within a
+pass, context is rebuilt each turn; mutation checks still evaluate
+deadlines at write time.
 
 Scope checks prevent a pass from deciding observations or clusters
 outside its selected batch, except clusters it created or joined
@@ -148,9 +163,12 @@ during that pass.
 - `inspect_observation`
 - `prior_workflow_outcomes`
 
-Paginated reads return `total`, `returned`, `cursor`,
-`next_cursor`, and `complete`. A partial page is never presented as
-the whole database.
+All read tools are active-only and filter expired records before
+ranking, limiting, totals, pagination, and completeness. There is no
+include-expired option. Direct inspection of an expired ID returns
+unavailable without content. Paginated reads return `total`,
+`returned`, `cursor`, `next_cursor`, and `complete`. A partial page
+is never presented as the whole active set.
 
 ### Write interface
 
@@ -190,9 +208,12 @@ blocking independent operations.
 
 Dispatch eligibility is checked at dispatch time: decision scope
 (selected awaiting cluster, or one created/joined with new evidence
-in the pass), expiry, cooldown, post-outcome recurrence, and one
-open workflow per cluster across retries. An expired or
-out-of-scope cluster cannot launch work.
+in the pass), active lifecycle, cooldown, post-outcome recurrence,
+and one open workflow per cluster across retries. An expired or
+out-of-scope cluster cannot launch work. Stale join/dispatch/defer
+operations fail without partial mutation and must be replanned
+against the active set; receipts and reservation recovery remain
+intact.
 
 ### Crash after remote workflow creation
 
@@ -211,8 +232,11 @@ for the epoch.
 
 If a pass creates a cluster and then exhausts its model-call budget,
 the cluster remains awaiting judgment. The next pass selects pending
-decisions before new observations. If nothing is outstanding, the
-runner returns idle with zero model calls.
+decisions before new observations. Pending unclustered observations
+also survive restarts until clustered or until their evidence
+deadline, when they retire archive-only and never recycle. If
+nothing active is outstanding, the runner returns idle with zero
+model calls.
 
 ## Workflow integration
 
@@ -238,8 +262,13 @@ The payload contains:
 
 The payload is a reservation-time snapshot of the dispatched cluster;
 it does not expand to other clusters and does not mutate when later
-evidence arrives. Investigators refresh evidence through the read
-API, especially `search_identifier(identifier, limit, cursor)`, which
+evidence arrives. A reservation freezes epoch, idempotency key,
+title, rationale, and supporting observation IDs. It does not freeze
+the cluster against fresh matching evidence or workflow outcomes.
+On retry, epoch/key/title/rationale/member IDs are reread from the
+dispatch row; cluster ownership and outcome state are reread from
+the cluster. Investigators refresh evidence through active reads,
+especially `search_identifier(identifier, limit, cursor)`, which
 scans raw active observations across clustered and pending records
 and reports total/returned/next_cursor/complete truthfully.
 
@@ -309,7 +338,9 @@ Retain these semantics even if storage and runtime change:
 
 - write-only, independent observation intake;
 - arbitrary observation text as the primary input;
-- optional composite external identity;
+- optional composite external identity scoped to active lifetime,
+  with source-confirmation refresh and fresh identity after expiry;
+- active-only consolidation and final expiry; archive/audit separate;
 - agent-selected grouping and dispatch/defer judgment;
 - opposing claims as separate ordinary clusters, with no stored
   relationship between clusters;
@@ -321,7 +352,8 @@ Retain these semantics even if storage and runtime change:
 - cluster-owned epoch/idempotency reservation before remote calls;
 - one open workflow per cluster;
 - `open` / `not_yet` / `completed[done|no_action]` outcomes;
-- TTL, cooldown, suppression, and recurrence rules;
+- evidence/workflow clocks, ownership protection, TTL, cooldown,
+  suppression, and recurrence rules;
 - outcome reasons as provenance, not new observations.
 
 Replace these freely:

@@ -13,15 +13,15 @@ Current retained suite:
 python3 -m unittest poc.tests.test_ceres_lite
 ```
 
-56 tests cover schema/intake, external identity and atomicity,
+68 tests cover schema/intake, external identity and atomicity,
 clustering and ordinary opposing claims, exact identifier retrieval,
 dispatch/outcomes, batch receipts and recovery, contract/adapter
-malformed input, acceptance fixtures, structured producers, and the
-P0 guarantees: `submit_decisions` as the only model-facing write, a
+malformed input, acceptance fixtures, structured producers, the P0
+guarantees (`submit_decisions` as the only model-facing write, a
 rejected two-observation operation leaving no partial change and
 completing exactly once on retry, expired/out-of-scope clusters
 being unable to dispatch, and one open workflow per cluster across
-retries.
+retries), and active-only final expiry.
 
 ## Disposition summary
 
@@ -52,7 +52,17 @@ Cleanup added explicit tests for:
 - completed-epoch callback replay idempotence;
 - post-`done` recurrence requiring two new traces;
 - model outage preserving work and recovering next pass;
-- structured linked producers as the replacement for flag sync.
+- structured linked producers as the replacement for flag sync;
+- dated lifecycle examples A/B/C and boundary-without-sweep checks;
+- expired exact match filtered before ranking, limit, totals,
+  pagination, direct reads, prior outcomes, counts, and resumed
+  context;
+- reserved/open/`not_yet` ownership past TTL and terminal
+  suppression/recurrence;
+- external source-confirmation refresh, silence, late delivery,
+  simultaneous import, reuse after expiry, and migrated-database
+  lifetime-unique removal;
+- pending-observation backlog rule and receipt replay after expiry.
 
 ## Explicit behavior losses
 

@@ -3,6 +3,13 @@
 Ceres Lite is a reference implementation for coordinating maintenance
 work discovered independently by many agents.
 
+**The consolidator consolidates active clusters only.** Once a
+cluster expires, it is invisible to the consolidator, cannot be
+joined or dispatched, and is never revived. If the same issue
+returns, it starts as a fresh observation and cluster identity.
+Expired rows remain only for explicit archive/audit review outside
+the consolidator tools.
+
 Agents notice issues while doing other work: dead code, stale flags,
 missing expiry, misleading comments, a helper nobody calls. If every
 agent immediately creates a task, the result is duplicates and noise.
@@ -41,8 +48,17 @@ tool is a read, and lower-level mutations stay inside the executor.
 Python enforces the durable invariants: identity, receipts,
 cooldowns, one open workflow per cluster, and recovery. A rejected
 operation leaves no partial change, and only eligible work can
-start: dispatch checks scope, expiry, cooldown, and post-outcome
-recurrence at dispatch time.
+start: dispatch checks scope, active lifecycle, cooldown, and
+post-outcome recurrence at dispatch time. A reserved or live
+workflow protects its cluster from expiry; terminal clusters remain
+matchable through suppression, then expire at the later of the
+evidence and suppression deadlines.
+
+Terminal example: a signal dispatched January 1 and closed
+`no_action` January 5 remains matchable during cooldown, expires
+April 1 if no fresh evidence arrives, and a May 10 report of the
+same issue creates a new cluster whose first dispatch is epoch 1.
+The old ID does not return.
 
 ## Quickstart (offline)
 
@@ -125,11 +141,13 @@ scaffolding, explicitly non-semantic.
 
 ## Documentation
 
-- [Design](docs/DESIGN.md) — concepts, invariants, lifecycle, and
-  what Ceres Lite deliberately does not own.
+- [Design](docs/DESIGN.md) — concepts, invariants, active-only
+  lifecycle, and what Ceres Lite deliberately does not own.
+- [Database](docs/DATABASE.md) — actual five-table schema, data
+  dictionary, timestamps, transactions, and migration.
 - [Implementation guide](docs/IMPLEMENTATION.md) — code map, a
-  worked trace, restart/retry behavior, and what to replace when
-  porting.
+  worked trace, restart/retry/expiry behavior, and what to replace
+  when porting.
 - [Evidence and limits](docs/EVIDENCE.md) — measured results,
   scripted versus inference evidence, and open gaps.
 - [Coverage map](docs/COVERAGE-MAP.md) — accounting for the 134

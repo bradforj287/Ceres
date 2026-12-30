@@ -13,8 +13,10 @@ from __future__ import annotations
 import json
 import os
 import re
+import sqlite3
 import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -744,25 +746,29 @@ class DispatchAndOutcomeTest(StoreTestCase):
             first["dispatch_id"], "completed", "workflow-system",
             disposition="done", reason="removed",
             at="2027-01-03T12:00:00+00:00")
-        self.store.set_clock("2027-05-01T12:00:00+00:00")
+        # Fresh evidence during suppression keeps the still-active
+        # terminal cluster matchable; it does not revive an expired
+        # identity.  Suppression ends 2027-04-03.
+        self.store.set_clock("2027-03-01T12:00:00+00:00")
         self.observe("obs:2", "legacy flag was reintroduced",
                      "agent:b",
-                     created_at="2027-05-01T12:00:00+00:00")
+                     created_at="2027-03-01T12:00:00+00:00")
         self.tools._join_cluster("obs:2", cluster_id, "recurrence trace")
+        self.store.set_clock("2027-04-04T12:00:00+00:00")
         blocked = self.dispatch_cluster(
             cluster_id, "Investigate recurrence", "one new trace")
         self.assertEqual(blocked["decision"],
                          "insufficient_recurrence")
         self.observe("obs:3", "reintroduced legacy flag is unread",
                      "agent:c",
-                     created_at="2027-05-01T12:00:00+00:00")
+                     created_at="2027-04-04T12:00:00+00:00")
         self.tools._join_cluster("obs:3", cluster_id, "second trace")
         second = self.dispatch_cluster(
             cluster_id, "Investigate recurrence",
             "two post-completion traces")
         self.assertEqual(second["epoch"], 2)
 
-    def test_soft_expiry_preserves_history_and_not_yet_does_not_decay(self):
+    def test_expiry_is_final_and_not_yet_does_not_decay(self):
         open_id = self.make_cluster(
             "obs:open", "stale helper looks unused", "agent:a")
         waiting_id = self.make_cluster(
@@ -774,13 +780,19 @@ class DispatchAndOutcomeTest(StoreTestCase):
             next_review_at="2027-04-01T00:00:00+00:00")
         self.store.set_clock("2027-12-01T12:00:00+00:00")
         self.assertEqual(self.store.expire_clusters(), 1)
-        self.assertEqual(self.store.get_cluster(open_id)["status"],
-                         "expired")
+        self.assertIsNone(self.store.get_cluster(open_id))
+        self.assertEqual(
+            self.store.get_cluster_archive(open_id)["status"],
+            "expired")
         self.assertEqual(
             self.store.get_cluster(waiting_id)["workflow_state"],
             "not_yet")
-        self.assertIsNotNone(self.store.get_observation("obs:open"))
-        self.assertTrue(self.store.list_clusters(status="expired"))
+        self.assertIsNone(self.store.get_observation("obs:open"))
+        self.assertIsNotNone(
+            self.store.get_observation_archive("obs:open"))
+        self.assertEqual(self.store.list_clusters(status="expired"), [])
+        self.assertTrue(
+            self.store.list_clusters_archive(status="expired"))
         self.assertTrue(self.store.list_cluster_history(open_id))
 
     def test_dummy_workflow_end_to_end(self):
@@ -1153,7 +1165,7 @@ class ContractAndAdapterTest(StoreTestCase):
             max_unclustered=10).run()
         for cluster_id in ids:
             self.assertIn(cluster_id, model.prompts[0])
-        history = result["prepared_context"]["cluster_history"]
+        history = result["prepared_context"]["active_clusters"]
         self.assertEqual(
             (history["state"], history["total"], history["returned"],
              history["complete"], history["next_cursor"]),
@@ -1207,7 +1219,8 @@ class ContractAndAdapterTest(StoreTestCase):
         self.assertNotIn("<=6 words", PLAYBOOK)
         self.assertNotIn("line protocol", PLAYBOOK)
         self.assertIn("submit_decisions", PLAYBOOK)
-        self.assertIn("complete,\n  empty, or partial", PLAYBOOK)
+        self.assertIn("active clusters only", PLAYBOOK)
+        self.assertIn("complete, empty, or partial", PLAYBOOK)
 
     def test_native_tool_call_beats_accompanying_prose(self):
         payload = {
@@ -1382,7 +1395,8 @@ class P0GuaranteesTest(StoreTestCase):
             "rationale": "stale signal"}],
             batch_id="expired-open")
         self.assertEqual(out["receipts"][0]["status"], "rejected")
-        self.assertIn("expired", out["receipts"][0]["error"])
+        self.assertEqual(out["receipts"][0]["error"],
+                         "cluster unavailable")
         self.assertEqual(self.store.expire_clusters(), 1)
         out = self.tools.submit_decisions([{
             "ref": "stale", "observation_ids": ["obs:1"],
@@ -1392,7 +1406,8 @@ class P0GuaranteesTest(StoreTestCase):
             batch_id="expired-status")
         self.assertEqual(out["receipts"][0]["status"], "rejected")
         self.assertEqual(self.workflow.created_count, 0)
-        cluster = self.store.get_cluster(cluster_id)
+        self.assertIsNone(self.store.get_cluster(cluster_id))
+        cluster = self.store.get_cluster_archive(cluster_id)
         self.assertIsNone(cluster["dispatch_reserved_key"])
         self.assertIsNone(cluster["workflow_id"])
 
@@ -1465,6 +1480,482 @@ class P0GuaranteesTest(StoreTestCase):
         self.assertEqual(
             len(self.store.list_workflow_epochs(cluster_id)), 1)
 
+
+
+class ClusterLifecycleTest(StoreTestCase):
+    """Active-only expiry: final, effective without a sweep."""
+
+    def test_dated_example_a_signal_fades_and_returns_fresh(self):
+        cluster_id = self.make_cluster(
+            "obs:1", "unused knob legacy_status_code", "agent:a")
+        first = self.dispatch_cluster(cluster_id)
+        self.assertEqual(first["epoch"], 1)
+        outcome = self.store.record_workflow_outcome(
+            first["dispatch_id"], "completed", "workflow-system",
+            disposition="no_action", reason="not now",
+            at="2027-01-05T12:00:00+00:00")
+        self.assertTrue(outcome["cooldown_until"].startswith(
+            "2027-02-04"))
+        self.store.set_clock("2027-02-04T12:00:00+00:00")
+        self.assertIsNotNone(self.store.get_cluster(cluster_id))
+        self.store.set_clock("2027-04-01T12:00:00+00:00")
+        # Effective at the deadline even though no sweep has run.
+        self.assertIsNone(self.store.get_cluster(cluster_id))
+        self.assertEqual(self.tools.counts()["active_clusters"], 0)
+
+        self.store.set_clock("2027-05-10T12:00:00+00:00")
+        self.observe("obs:2", "unused knob legacy_status_code",
+                     "agent:b")
+        out = self.tools.submit_decisions([{
+            "ref": "fresh", "observation_ids": ["obs:2"],
+            "action": "create",
+            "summary": "unused knob legacy_status_code",
+            "disposition": "dispatch",
+            "title": "Investigate unused knob",
+            "rationale": "fresh independent report"}],
+            batch_id="dated-a-fresh")
+        self.assertEqual(out["rejected"], 0)
+        fresh_id = out["receipts"][0]["cluster_id"]
+        self.assertNotEqual(fresh_id, cluster_id)
+        fresh = self.store.get_cluster(fresh_id)
+        self.assertEqual(fresh["reinforcement"], 1)
+        self.assertEqual(fresh["dispatch_epoch"], 1)
+        self.assertEqual(
+            [o["id"] for o in fresh["observations"]], ["obs:2"])
+        archive = self.store.get_cluster_archive(cluster_id)
+        self.assertEqual(archive["dispatch_epoch"], 1)
+        self.assertEqual(
+            [o["id"] for o in archive["observations"]], ["obs:1"])
+
+    def test_dated_example_b_fresh_evidence_before_expiry(self):
+        cluster_id = self.make_cluster(
+            "obs:1", "unused knob legacy_status_code", "agent:a")
+        first = self.dispatch_cluster(cluster_id)
+        self.store.record_workflow_outcome(
+            first["dispatch_id"], "completed", "workflow-system",
+            disposition="no_action", reason="not now",
+            at="2027-01-05T12:00:00+00:00")
+        self.store.set_clock("2027-03-10T12:00:00+00:00")
+        self.observe("obs:2", "legacy_status_code still unused",
+                     "agent:b")
+        self.tools._join_cluster("obs:2", cluster_id, "confirmation")
+        cluster = self.store.get_cluster(cluster_id)
+        self.assertTrue(cluster["expires_at"].startswith("2027-06-08"))
+        second = self.dispatch_cluster(
+            cluster_id, "Investigate unused knob again",
+            "cooldown ended and fresh evidence arrived")
+        self.assertEqual(second["epoch"], 2)
+
+    def test_dated_example_c_not_yet_owns_past_ttl(self):
+        cluster_id = self.make_cluster()
+        first = self.dispatch_cluster(cluster_id)
+        self.store.record_workflow_outcome(
+            first["dispatch_id"], "not_yet", "workflow-system",
+            reason="waiting", at="2027-01-15T12:00:00+00:00",
+            next_review_at="2027-02-01T12:00:00+00:00")
+        self.store.set_clock("2027-04-01T12:00:00+00:00")
+        self.assertIsNotNone(self.store.get_cluster(cluster_id))
+        self.assertEqual(
+            self.dispatch_cluster(cluster_id)["decision"],
+            "already_open")
+        outcome = self.store.record_workflow_outcome(
+            first["dispatch_id"], "completed", "workflow-system",
+            disposition="done", reason="removed",
+            at="2027-05-01T12:00:00+00:00")
+        self.assertTrue(outcome["cooldown_until"].startswith(
+            "2027-07-30"))
+        self.assertTrue(outcome["effective_expires_at"].startswith(
+            "2027-07-30"))
+        self.store.set_clock("2027-07-29T12:00:00+00:00")
+        self.assertIsNotNone(self.store.get_cluster(cluster_id))
+        self.store.set_clock("2027-07-30T12:00:00+00:00")
+        self.assertIsNone(self.store.get_cluster(cluster_id))
+
+    def test_expired_exact_match_filtered_before_ranking_and_context(self):
+        expired_id = self.make_cluster(
+            "obs:expired", "legacy_status_code exact expired trace",
+            "agent:a", summary="legacy_status_code exact expired trace")
+        self.tools._defer(expired_id, "seed")
+        self.store.set_clock("2027-03-15T12:00:00+00:00")
+        active_id = self.make_cluster(
+            "obs:active", "old status flag may be unused", "agent:b",
+            summary="old status flag may be unused")
+        self.tools._defer(active_id, "seed")
+        self.store.set_clock("2027-04-02T12:00:00+00:00")
+
+        meaning = self.tools.search_meaning(
+            "legacy_status_code exact expired trace", k=1)
+        self.assertEqual([i["id"] for i in meaning["items"]],
+                         [active_id])
+        self.assertEqual(meaning["total"], 1)
+        keyword = self.tools.search_keyword("legacy_status_code", k=1)
+        self.assertEqual(keyword["total"], 0)
+        identifier = self.tools.search_identifier(
+            "legacy_status_code", limit=1)
+        self.assertEqual(identifier["total"], 0)
+        self.assertTrue(identifier["complete"])
+        summaries = self.tools.list_cluster_summaries(limit=1)
+        self.assertEqual(summaries["total"], 1)
+        self.assertEqual(summaries["items"][0]["id"], active_id)
+        counts = self.tools.counts()
+        self.assertEqual(counts["active_clusters"], 1)
+        self.assertNotIn("expired", counts["clusters_by_status"])
+        for result in (self.tools.inspect_cluster(expired_id),
+                       self.tools.prior_workflow_outcomes(expired_id),
+                       self.tools.inspect_observation("obs:expired")):
+            self.assertIn("unavailable", result["error"])
+            self.assertNotIn(expired_id, json.dumps(result))
+            self.assertNotIn("exact expired trace", json.dumps(result))
+
+        self.observe("obs:fresh", "new unrelated helper", "agent:c")
+        model = ScriptedModel([
+            {"tool": "submit_decisions", "args": {
+                "batch_id": "resume-active", "decisions": [{
+                    "ref": "fresh", "observation_ids": ["obs:fresh"],
+                    "action": "create", "summary": "new unrelated helper",
+                    "disposition": "defer",
+                    "rationale": "weak singleton"}]},
+             "reason": "decide fresh work"},
+            {"tool": "finish", "args": {"summary": "done"},
+             "reason": "complete"},
+        ])
+        result = AgenticConsolidator(
+            self.store, model, workflow_system=self.workflow).run()
+        prompt = model.prompts[0]
+        self.assertNotIn(expired_id, prompt)
+        self.assertNotIn("exact expired trace", prompt)
+        self.assertEqual(
+            result["prepared_context"]["active_clusters"]["total"], 1)
+
+    def test_boundary_without_sweep_stale_operations_do_not_mutate(self):
+        cluster_id = self.make_cluster()
+        self.store.set_clock("2027-04-01T11:59:59+00:00")
+        self.assertIsNotNone(self.store.get_cluster(cluster_id))
+        self.store.set_clock("2027-04-01T12:00:00+00:00")
+        self.observe("obs:fresh", "legacy_status_code still unread",
+                     "agent:b")
+        join = self.tools.submit_decisions([{
+            "ref": "join", "observation_ids": ["obs:fresh"],
+            "action": "join", "target": cluster_id,
+            "disposition": "defer", "rationale": "try stale join"}],
+            batch_id="boundary-join")
+        self.assertEqual(join["receipts"][0]["status"], "rejected")
+        self.assertIsNone(
+            self.store.get_observation("obs:fresh")["cluster_id"])
+        dispatch = self.tools.submit_decisions([{
+            "ref": "old", "observation_ids": ["obs:1"],
+            "action": "existing", "target": cluster_id,
+            "disposition": "dispatch", "title": "Investigate",
+            "rationale": "try stale dispatch"}],
+            batch_id="boundary-dispatch")
+        self.assertEqual(dispatch["receipts"][0]["status"], "rejected")
+        archive = self.store.get_cluster_archive(cluster_id)
+        # No sweep yet: effective expiry hid it, but the stale
+        # operations recorded no join/reservation/workflow mutation.
+        self.assertEqual(archive["status"], "open")
+        self.assertIsNone(archive["dispatch_reserved_key"])
+        self.assertEqual(self.workflow.created_count, 0)
+        self.store.set_clock("2027-04-01T12:00:01+00:00")
+        self.assertEqual(self.store.expire_due()["clusters"], 1)
+        self.assertEqual(self.store.expire_due(),
+                         {"clusters": 0, "observations": 0})
+        archive = self.store.get_cluster_archive(cluster_id)
+        self.assertEqual(archive["status"], "expired")
+        self.assertTrue(archive["expired_at"].startswith("2027-04-01"))
+        self.assertEqual(archive["observations"][0]["status"],
+                         "expired")
+        self.assertIsNotNone(self.store.get_observation("obs:fresh"))
+
+    def test_reserved_and_open_ownership_survive_ttl(self):
+        reserved_id = self.make_cluster(
+            "obs:reserved", "reserved signal", "agent:a")
+        reserved = self.tools._reserve_dispatch(
+            reserved_id, "Investigate reserved", "concrete")
+        open_id = self.make_cluster(
+            "obs:open", "open signal", "agent:b")
+        self.dispatch_cluster(open_id)
+        self.store.set_clock("2027-12-01T12:00:00+00:00")
+        self.assertEqual(self.store.expire_due()["clusters"], 0)
+        recovered = self.dispatch_cluster(
+            reserved_id, "Investigate reserved", "concrete")
+        self.assertTrue(recovered["reused_reservation"])
+        self.assertEqual(recovered["idempotency_key"],
+                         reserved["idempotency_key"])
+        self.observe("obs:late", "open signal confirmed again",
+                     "agent:c")
+        self.tools._join_cluster("obs:late", open_id, "late evidence")
+        self.assertEqual(
+            self.dispatch_cluster(open_id)["decision"], "already_open")
+        self.assertEqual(self.workflow.created_count, 2)
+
+    def test_pending_observation_backlog_rule_and_restart(self):
+        self.observe("obs:pending", "pending helper unused", "agent:a")
+        self.reopen("2027-03-01T12:00:00+00:00")
+        self.assertEqual(self.tools.outstanding_counts()["unclustered"], 1)
+        self.assertIsNotNone(self.store.get_observation("obs:pending"))
+        self.store.set_clock("2027-04-01T12:00:00+00:00")
+        self.assertIsNone(self.store.get_observation("obs:pending"))
+        self.assertEqual(self.tools.outstanding_counts()["unclustered"], 0)
+        result = AgenticConsolidator(
+            self.store, ScriptedModel([]),
+            workflow_system=self.workflow).run()
+        self.assertEqual(result["model_calls"], 0)
+        archive = self.store.get_observation_archive("obs:pending")
+        self.assertEqual(archive["status"], "expired")
+        self.assertIsNone(archive["cluster_id"])
+        self.assertEqual(self.store.expire_due(),
+                         {"clusters": 0, "observations": 0})
+
+    def test_external_weekly_refresh_silence_late_and_reuse(self):
+        key = {"external_namespace": "flag-removal",
+               "external_link_id": "enable_legacy_scheduler"}
+        first = self.observe(
+            "obs:scan-1", "enable_legacy_scheduler removal candidate",
+            "workflow:flag-removal",
+            confirmed_at="2027-01-01T12:00:00+00:00", **key)
+        for day in (8, 15, 22):
+            replay = self.observe(
+                f"obs:scan-{day}", "changed wording must not replace",
+                "workflow:other",
+                confirmed_at=f"2027-01-{day:02d}T12:00:00+00:00",
+                **key)
+            self.assertTrue(replay["already_inserted"])
+            self.assertTrue(replay["refreshed"])
+            self.assertEqual(replay["id"], "obs:scan-1")
+            self.assertEqual(replay["cluster_id"], first["cluster_id"])
+        cluster = self.store.get_cluster(first["cluster_id"])
+        self.assertEqual(cluster["reinforcement"], 1)
+        self.assertEqual(cluster["distinct_authors"], 1)
+        self.assertTrue(cluster["expires_at"].startswith("2027-04-22"))
+        observation = self.store.get_observation("obs:scan-1")
+        self.assertEqual(observation["author"], "workflow:flag-removal")
+        self.assertIn("removal candidate", observation["text"])
+
+        self.store.set_clock("2027-01-29T12:00:00+00:00")
+        duplicate = self.observe(
+            "obs:retry", "enable_legacy_scheduler removal candidate",
+            "workflow:flag-removal",
+            confirmed_at="2027-01-22T12:00:00+00:00", **key)
+        self.assertFalse(duplicate["refreshed"])
+        older = self.observe(
+            "obs:older", "enable_legacy_scheduler removal candidate",
+            "workflow:flag-removal",
+            confirmed_at="2027-01-15T12:00:00+00:00", **key)
+        self.assertFalse(older["refreshed"])
+        self.assertTrue(self.store.get_cluster(
+            first["cluster_id"])["expires_at"].startswith("2027-04-22"))
+
+        self.store.set_clock("2027-04-22T12:00:00+00:00")
+        self.assertIsNone(self.store.get_cluster(first["cluster_id"]))
+        self.store.set_clock("2027-06-01T12:00:00+00:00")
+        late = self.observe(
+            "obs:late-retry", "enable_legacy_scheduler removal candidate",
+            "workflow:flag-removal",
+            confirmed_at="2027-01-22T12:00:00+00:00", **key)
+        self.assertTrue(late["stale_delivery"])
+        self.assertFalse(self.store.exists_by_external_link(
+            "flag-removal", "enable_legacy_scheduler"))
+        fresh = self.observe(
+            "obs:scan-june", "enable_legacy_scheduler removal candidate",
+            "workflow:flag-removal",
+            confirmed_at="2027-06-01T12:00:00+00:00", **key)
+        self.assertFalse(fresh["already_inserted"])
+        self.assertNotEqual(fresh["cluster_id"], first["cluster_id"])
+        dispatched = self.dispatch_cluster(
+            fresh["cluster_id"], "Investigate scheduler flag",
+            "fresh scan")
+        self.assertEqual(dispatched["epoch"], 1)
+        archive = self.store.get_external_link_archive(
+            "flag-removal", "enable_legacy_scheduler")
+        self.assertEqual(len(archive["identities"]), 2)
+
+    def test_external_refresh_preserves_terminal_state_no_trigger(self):
+        key = {"external_namespace": "flag-removal",
+               "external_link_id": "legacy_flag"}
+        linked = self.observe(
+            "obs:key", "legacy_flag removal candidate", "workflow:flags",
+            confirmed_at="2027-01-01T12:00:00+00:00", **key)
+        self.observe("obs:independent", "legacy_flag looks unused",
+                     "agent:a")
+        self.tools._join_cluster(
+            "obs:independent", linked["cluster_id"], "reinforcement")
+        first = self.dispatch_cluster(linked["cluster_id"])
+        outcome = self.store.record_workflow_outcome(
+            first["dispatch_id"], "completed", "workflow-system",
+            disposition="no_action", reason="permanent for now",
+            at="2027-01-05T12:00:00+00:00")
+        for month in ("02", "03", "04", "05"):
+            self.store.set_clock(f"2027-{month}-01T12:00:00+00:00")
+            replay = self.observe(
+                f"obs:refresh-{month}", "different scan wording",
+                "workflow:other",
+                confirmed_at=f"2027-{month}-01T12:00:00+00:00", **key)
+            self.assertTrue(replay["refreshed"])
+        cluster = self.store.get_cluster(linked["cluster_id"])
+        self.assertEqual(cluster["reinforcement"], 2)
+        self.assertEqual(cluster["distinct_authors"], 2)
+        self.assertEqual(cluster["cooldown_until"],
+                         outcome["cooldown_until"])
+        self.assertEqual(cluster["decision_state"], "decided")
+        self.assertEqual(
+            self.tools.outstanding_counts()["awaiting_judgment"], 0)
+        blocked = self.dispatch_cluster(
+            linked["cluster_id"], "Investigate again",
+            "rescan only")
+        self.assertEqual(blocked["decision"],
+                         "insufficient_recurrence")
+        self.assertEqual(self.workflow.created_count, 1)
+
+    def test_receipt_replay_after_expiry_strips_identity(self):
+        self.observe("obs:1", "stale helper unused", "agent:a")
+        decisions = [{
+            "ref": "stale", "observation_ids": ["obs:1"],
+            "action": "create", "summary": "stale helper unused",
+            "disposition": "defer", "rationale": "weak"}]
+        first = self.tools.submit_decisions(
+            decisions, batch_id="receipt-expiry")
+        cluster_id = first["receipts"][0]["cluster_id"]
+        self.store.set_clock("2027-05-01T12:00:00+00:00")
+        replay = self.tools.submit_decisions(
+            decisions, batch_id="receipt-expiry")
+        self.assertEqual(replay["receipts"][0]["status"],
+                         "already_applied")
+        self.assertNotIn("cluster_id", replay["receipts"][0])
+        self.assertNotIn(cluster_id, json.dumps(replay["receipts"]))
+
+    def test_migration_removes_lifetime_unique_and_reuses_key(self):
+        self.store.close()
+        os.remove(self.db_path)
+        raw = sqlite3.connect(self.db_path)
+        raw.executescript("""
+CREATE TABLE observations(
+  id TEXT PRIMARY KEY, text TEXT NOT NULL, author TEXT NOT NULL,
+  author_kind TEXT NOT NULL DEFAULT 'agent',
+  provenance_json TEXT NOT NULL DEFAULT '{}',
+  embedding BLOB, embedding_model TEXT,
+  status TEXT NOT NULL DEFAULT 'active', cluster_id TEXT,
+  repository TEXT, revision TEXT, path TEXT, location_kind TEXT,
+  line_range TEXT, symbol TEXT, task_context TEXT,
+  external_namespace TEXT, external_link_id TEXT,
+  created_at TEXT NOT NULL,
+  UNIQUE(external_namespace, external_link_id));
+CREATE TABLE clusters(
+  id TEXT PRIMARY KEY, guid TEXT NOT NULL UNIQUE,
+  representative_text TEXT NOT NULL, embedding BLOB,
+  embedding_model TEXT,
+  reinforcement INTEGER NOT NULL DEFAULT 1,
+  distinct_authors INTEGER NOT NULL DEFAULT 1,
+  status TEXT NOT NULL DEFAULT 'open',
+  decision_state TEXT NOT NULL DEFAULT 'awaiting',
+  decision_pending_since TEXT, dispatch_decision TEXT,
+  dispatch_decision_reason TEXT, dispatch_decided_at TEXT,
+  dispatch_id TEXT, workflow_id TEXT, workflow_state TEXT,
+  disposition TEXT, dispatch_epoch INTEGER NOT NULL DEFAULT 0,
+  idempotency_key TEXT, dispatch_reserved_epoch INTEGER,
+  dispatch_reserved_key TEXT, dispatch_reserved_at TEXT,
+  cooldown_until TEXT, expires_at TEXT, next_review_at TEXT,
+  outcome_at TEXT, outcome_reason TEXT,
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE TABLE dispatches(
+  id TEXT PRIMARY KEY, cluster_id TEXT NOT NULL,
+  epoch INTEGER NOT NULL, idempotency_key TEXT NOT NULL UNIQUE,
+  title TEXT NOT NULL, rationale TEXT,
+  observation_ids_json TEXT NOT NULL DEFAULT '[]',
+  workflow_id TEXT, workflow_state TEXT NOT NULL DEFAULT 'reserved',
+  disposition TEXT, outcome_reason TEXT, next_review_at TEXT,
+  reserved_at TEXT NOT NULL, dispatched_at TEXT, outcome_at TEXT,
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+  UNIQUE(cluster_id, epoch));
+CREATE TABLE consolidation_operations(
+  op_id TEXT PRIMARY KEY, batch_id TEXT, op_index INTEGER,
+  kind TEXT, payload_json TEXT, status TEXT, result_json TEXT,
+  created_at TEXT, updated_at TEXT);
+CREATE TABLE events(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL,
+  actor TEXT, object_type TEXT, object_id TEXT, action TEXT,
+  detail_json TEXT NOT NULL DEFAULT '{}');
+""")
+        embedder = get_embedder("hash")
+        blob = embedder.encode(["legacy flag removal candidate"])[0]
+        from lite.embeddings import vec_to_blob
+        raw.execute(
+            "INSERT INTO clusters(id,guid,representative_text,embedding,"
+            "embedding_model,status,decision_state,expires_at,"
+            "created_at,updated_at) VALUES(?,?,?,?,?,'expired',"
+            "'decided',?,?,?)",
+            ("cluster:old", "old-guid", "legacy flag removal candidate",
+             vec_to_blob(blob), embedder.name,
+             "2027-04-01T12:00:00+00:00",
+             "2027-01-01T12:00:00+00:00",
+             "2027-04-01T12:00:00+00:00"))
+        raw.execute(
+            "INSERT INTO observations(id,text,author,embedding,"
+            "embedding_model,status,cluster_id,external_namespace,"
+            "external_link_id,created_at) VALUES(?,?,?,?,?,'active',"
+            "?,?,?,?)",
+            ("obs:old", "legacy flag removal candidate", "workflow:flags",
+             vec_to_blob(blob), embedder.name, "cluster:old",
+             "flag-removal", "legacy_flag",
+             "2027-01-01T12:00:00+00:00"))
+        raw.commit(); raw.close()
+
+        self.store = LiteStore(self.db_path, get_embedder("hash"))
+        self.store.set_clock("2027-06-01T12:00:00+00:00")
+        self.tools = ConsolidatorTools(self.store, self.workflow)
+        table_sql = self.store.db.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND "
+            "name='observations'").fetchone()[0]
+        self.assertNotIn("UNIQUE(external_namespace", table_sql)
+        index_sql = self.store.db.execute(
+            "SELECT sql FROM sqlite_master WHERE type='index' AND "
+            "name='active_external_identity'").fetchone()[0]
+        self.assertIn("WHERE status='active'", index_sql)
+        fresh = self.observe(
+            "obs:new", "legacy flag removal candidate", "workflow:flags",
+            confirmed_at="2027-06-01T12:00:00+00:00",
+            external_namespace="flag-removal",
+            external_link_id="legacy_flag")
+        self.assertFalse(fresh["already_inserted"])
+        self.assertNotEqual(fresh["cluster_id"], "cluster:old")
+        archive = self.store.get_external_link_archive(
+            "flag-removal", "legacy_flag")
+        self.assertEqual(
+            [c["observation"]["id"] for c in archive["identities"]],
+            ["obs:old", "obs:new"])
+
+    def test_simultaneous_external_imports_one_active_owner(self):
+        self.store.close()
+        results, errors = [], []
+
+        def import_once(index):
+            store = LiteStore(self.db_path, get_embedder("hash"))
+            store.set_clock("2027-01-01T12:00:00+00:00")
+            try:
+                results.append(store.observe(
+                    f"obs:import-{index}", "legacy flag candidate",
+                    "workflow:flags",
+                    confirmed_at="2027-01-01T12:00:00+00:00",
+                    external_namespace="flag-removal",
+                    external_link_id="legacy_flag"))
+            except Exception as exc:  # pragma: no cover - failure path
+                errors.append(exc)
+            finally:
+                store.close()
+
+        threads = [threading.Thread(target=import_once, args=(i,))
+                   for i in range(8)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(errors, [])
+        self.assertEqual(len({r["id"] for r in results}), 1)
+        self.assertEqual(len({r["cluster_id"] for r in results}), 1)
+        self.store = LiteStore(self.db_path, get_embedder("hash"))
+        self.store.set_clock("2027-01-01T12:00:00+00:00")
+        self.tools = ConsolidatorTools(self.store, self.workflow)
+        self.assertEqual(self.store.stats()["observations"], 1)
+        self.assertEqual(self.store.stats()["clusters"], 1)
 
 class AcceptanceFixtureTest(unittest.TestCase):
     def test_small_fixture_zero_semantic_search(self):

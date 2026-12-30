@@ -139,8 +139,10 @@ Within the limits above, the reference implementation demonstrates:
 - batch receipts prevent duplicate replay;
 - pending decisions and reserved dispatches recover after restart;
 - one cluster epoch creates at most one workflow;
-- external composite keys are idempotent and traversable;
-- TTL/cooldown/suppression/recurrence state is explicit;
+- external composite keys are active-scoped, refreshable by source
+  confirmation, reusable after expiry, and traversable;
+- active-only lifecycle, final expiry, evidence/workflow clocks,
+  ownership protection, TTL/cooldown/suppression/recurrence;
 - malformed structured/native input does not mutate state;
 - idle passes make zero model calls.
 
@@ -165,9 +167,9 @@ Within the limits above, the reference implementation demonstrates:
   author spoofing, and reinforcement gaming are not addressed.
 - **Distributed consistency.** SQLite transactions prove local
   atomicity, not multi-writer or multi-region behavior.
-- **Retention and privacy.** Soft expiry retains history; physical
-  deletion, access control, and sensitive-observation handling are
-  deployment policies.
+- **Retention and privacy.** Final expiry retains archive history;
+  physical deletion, access control, and sensitive-observation
+  handling are deployment policies.
 - **Embedding generality.** Semantic retrieval was measured with one
   embedding model. Identifier blindness and opposite-claim similarity
   remain known retrieval hazards; agent inspection is required.
@@ -183,6 +185,23 @@ cancellation, restart recovery, legacy competition rows left
 untouched/unread, and external-key atomicity/orphan repair. These are
 deterministic behavior tests, not new inference or workflow-outcome
 evidence. Long-history and dispatch-calibration experiments remain
+held.
+
+## Active-only lifecycle behavior
+
+Deterministic clock tests cover dated examples A/B/C, boundary
+behavior before/at/after expiry without a sweep, stale join/dispatch
+rejection without partial mutation, second-sweep idempotence,
+reserved/open/`not_yet` ownership past TTL, terminal windows and
+recurrence, expired exact-match filtering before ranking/limit/
+totals/context, direct-ID unavailability, resumed-context exclusion,
+pending-observation backlog expiry, external weekly refresh/silence/
+late delivery/reuse, simultaneous imports, migrated-database key
+reuse, and receipt replay stripping expired identity. These are
+executor/store behavior tests, not inference or workflow-outcome
+evidence. Local-model acceptance fixtures also passed after the
+lifecycle change (small 3 calls, large 5 calls, hash embeddings).
+Scale, hosted-model, and dispatch-calibration experiments remain
 held.
 
 ## Reproducibility

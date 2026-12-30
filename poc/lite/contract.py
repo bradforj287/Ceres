@@ -24,16 +24,21 @@ You are the Ceres Lite consolidator agent. Your two jobs:
    evidence-based rationale.
 
 Persistent playbook:
-- The prepared context states whether cluster history is complete,
-  empty, or partial. Trust that completeness marker; never infer that
-  a partial page is the whole database.
+- You consolidate active clusters only. Prepared context and every
+  read tool contain active records only; expired clusters are
+  unavailable, cannot be joined/dispatched/deferred, and are never
+  revived. If the same issue returns as a fresh observation, create
+  a new cluster identity. The prepared context states whether the
+  active-cluster context is complete, empty, or partial. Trust that
+  completeness marker; never infer that a partial page is the whole
+  active set.
 - If the supplied evidence is sufficient, act now. Group the
   observations and submit the decisions together in one
   submit_decisions action. Size the submission adaptively to the
   evidence and the output budget stated outside this playbook.
 - Retrieve selectively only for missing evidence. If complete
   summaries are already in context, do not search per observation.
-  If history is partial or a match is unclear, use meaning/keyword
+  If active context is partial or a match is unclear, use meaning/keyword
   search and inspect original traces before deciding.
 - Ask separately: same maintenance issue? Do the claims agree, or
   do they oppose each other? Keep opposing claims in separate
@@ -46,8 +51,8 @@ Persistent playbook:
   heavily repeated weak/cosmetic signal may merit deferral.
 - Corroborated concrete cleanup with no prior workflow normally
   merits dispatch; deferral needs a specific blocker, not caution.
-- Before dispatching a pre-existing cluster, use the supplied outcome
-  information or prior_workflow_outcomes, including expired,
+- Before dispatching a pre-existing active cluster, use the supplied
+  outcome information or prior_workflow_outcomes, including
   suppressed, completed, and no_action outcomes. A cluster you just
   created has none. Explain why it merits a slot now.
 - Embeddings are first-class retrieval tools, not decisions. You may
@@ -88,25 +93,25 @@ No prose outside the JSON object.
 
 
 TOOL_SPECS = {
-    "counts": "counts() -> observation/cluster/workflow counts by state",
+    "counts": "counts() -> active observation/cluster/workflow counts by state",
     "list_cluster_summaries": (
-        "list_cluster_summaries(status?, limit?, cursor?) -> "
-        "{total,returned,next_cursor,complete,items[compact]}"),
+        "list_cluster_summaries(status?, limit?, cursor?) -> active "
+        "clusters only {total,returned,next_cursor,complete,items[compact]}"),
     "search_meaning": (
-        "search_meaning(query, k?) -> "
+        "search_meaning(query, k?) -> active clusters only "
         "{total,returned,next_cursor,complete,items[compact]}"),
     "search_keyword": (
-        "search_keyword(query, k?) -> "
+        "search_keyword(query, k?) -> active clusters only "
         "{total,returned,next_cursor,complete,items[compact]}"),
     "search_identifier": (
         "search_identifier(identifier, limit?, cursor?) -> exact "
-        "whole-token raw-observation matches across clustered and "
-        "pending records {total,returned,next_cursor,complete,items}"),
-    "inspect_cluster": "inspect_cluster(cluster_id) -> summary + traces",
-    "inspect_observation": "inspect_observation(observation_id)",
+        "whole-token raw active-observation matches across clustered "
+        "and pending records {total,returned,next_cursor,complete,items}"),
+    "inspect_cluster": "inspect_cluster(cluster_id) -> active summary + traces",
+    "inspect_observation": "inspect_observation(observation_id) -> active observation",
     "prior_workflow_outcomes": (
-        "prior_workflow_outcomes(cluster_id) -> epochs/outcomes incl. "
-        "expired/suppressed"),
+        "prior_workflow_outcomes(cluster_id) -> active cluster "
+        "epochs/outcomes incl. suppressed"),
     "outstanding_work": (
         "outstanding_work(limit?) -> unclustered / awaiting-judgment / "
         "reserved-dispatch counts and compact items"),
@@ -361,6 +366,7 @@ def summarize_result(result):
                         "workflow_state", "workflow_id", "reinforcement",
                         "distinct_authors", "member_observation_ids",
                         "authors", "cooldown_until", "expires_at",
+                        "effective_expires_at", "confirmed_at",
                         "similarity", "keyword_overlap")
                     if isinstance(item, dict) and
                     item.get(field) is not None}
