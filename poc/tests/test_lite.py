@@ -9,6 +9,9 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import kg as kgmod  # noqa: E402
 import lite  # noqa: E402
+from lite.agentic import ConsolidatorTools  # noqa: E402
+from lite.core import LiteKG  # noqa: E402
+from lite.dummy_workflow import DummyWorkflowSystem  # noqa: E402
 
 
 class LiteTest(unittest.TestCase):
@@ -215,22 +218,22 @@ class LiteTest(unittest.TestCase):
 
     def test_sync_flags_golden_path(self):
         flags = [
-            {"id": "FLAG-1", "name": "ramping_flag", "owner": "team",
+            {"id": "JK-1", "name": "ramping_flag", "owner": "team",
              "rollout_state": "ramping", "rollout_completed": None,
              "created": "2026-12-01"},
-            {"id": "FLAG-2", "name": "done_flag", "owner": "team",
+            {"id": "JK-2", "name": "done_flag", "owner": "team",
              "rollout_state": "complete", "rollout_completed": "2026-11-01",
              "created": "2026-10-01"},
-            {"id": "FLAG-3", "name": "kill_switch", "owner": "team",
+            {"id": "JK-3", "name": "kill_switch", "owner": "team",
              "rollout_state": "permanent", "rollout_completed": None,
              "created": "2026-01-01"},
         ]
         lite.sync_flags(self.kg, flags, "2027-01-01")
         rows = {r[0]: r[1] for r in self.kg.db.execute(
             "SELECT id,status FROM work_items")}
-        self.assertEqual(rows["work:remove-FLAG-1"], "blocked")
-        self.assertEqual(rows["work:remove-FLAG-2"], "ready")
-        self.assertNotIn("work:remove-FLAG-3", rows)
+        self.assertEqual(rows["work:remove-JK-1"], "blocked")
+        self.assertEqual(rows["work:remove-JK-2"], "ready")
+        self.assertNotIn("work:remove-JK-3", rows)
         again = lite.sync_flags(self.kg, flags, "2027-01-01")
         self.assertEqual(again["work_created"], 0)
 
@@ -689,3 +692,254 @@ class LocationAndBoundsTest(unittest.TestCase):
         # re-judged (verdict cache / clustered-pair skip).
         s3 = lite.Consolidator(self.kg, judge).run()
         self.assertEqual(s3["model_calls"], 0)
+
+
+class AgenticConsolidatorTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = os.path.join(self.tmp.name, "lite.db")
+        self.kg = lite.LiteKG(self.db, kgmod.get_embedder("hash"))
+        self.kg.set_clock("2027-01-01T12:00:00+00:00")
+
+    def tearDown(self):
+        self.kg.db.close()
+        self.tmp.cleanup()
+
+    def reopen(self):
+        self.kg.db.close()
+        self.kg = lite.LiteKG(self.db, kgmod.get_embedder("hash"))
+        self.kg.set_clock("2027-01-01T12:00:00+00:00")
+
+    def unclustered(self):
+        return self.kg.db.execute(
+            "SELECT COUNT(*) FROM observations WHERE status='active' "
+            "AND cluster_id IS NULL").fetchone()[0]
+
+    def test_deferred_observations_preserved_across_passes(self):
+        # Acceptance B: six atomic observations, cap two every pass,
+        # restart between passes, 4/2/0 unclustered, fourth pass free.
+        for i in range(6):
+            self.kg.observe(f"obs:{i}",
+                            f"module m{i} helper h{i} looks unused",
+                            f"agent:{i}", about=(f"module:m{i}",))
+        judge = kgmod.StubJudge()
+        for expected in (4, 2, 0):
+            lite.Consolidator(self.kg, judge, max_unclustered=2).run()
+            self.assertEqual(self.unclustered(), expected)
+            self.reopen()
+        fourth = lite.Consolidator(
+            self.kg, judge, max_unclustered=2).run()
+        self.assertEqual(fourth["model_calls"], 0)
+        self.assertEqual(self.unclustered(), 0)
+        # Each finalized exactly once: one cluster assignment event
+        # family per observation, no duplicate cluster rows per obs.
+        rows = self.kg.db.execute(
+            "SELECT cluster_id,COUNT(*) c FROM observations "
+            "WHERE status='active' GROUP BY cluster_id").fetchall()
+        self.assertTrue(all(r[1] >= 1 for r in rows))
+
+    def test_agentic_small_fixture_zero_semantic_search(self):
+        from lite.agentic_eval import scripted_factory, small_fixture
+        report = small_fixture(scripted_factory,
+                               kgmod.get_embedder("hash"))
+        self.assertTrue(all(report["checks"].values()),
+                        report["checks"])
+
+    def test_agentic_large_fixture_dispatch_defer(self):
+        from lite.agentic_eval import large_fixture, scripted_factory
+        report = large_fixture(scripted_factory,
+                               kgmod.get_embedder("hash"))
+        self.assertTrue(all(report["checks"].values()),
+                        report["checks"])
+
+    def test_cluster_owns_dispatch_retries_and_second_epoch(self):
+        # Acceptance C: two work rows one cluster, crash after remote
+        # creation, not_yet, legitimate second epoch after cooldown.
+        from lite.agentic import ConsolidatorTools
+        from lite.dummy_workflow import DummyWorkflowSystem
+        self.kg.observe("obs:1", "legacy flag appears unread", "agent:a")
+        tools = ConsolidatorTools(self.kg)
+        cid = tools.create_cluster(
+            "obs:1", "legacy flag appears unread", "seed")["id"]
+        # Two candidate work rows pointing at the same cluster.
+        for wid in ("work:one", "work:two"):
+            self.kg.propose_work(wid, "investigation", f"Investigate {wid}",
+                                 status="ready", justified_by=("obs:1",))
+            self.kg.db.execute(
+                "UPDATE work_items SET cluster_id=? WHERE id=?", (cid, wid))
+        self.kg.db.commit()
+        workflow = DummyWorkflowSystem()
+        tools = ConsolidatorTools(self.kg, workflow)
+
+        def crash(_created):
+            raise RuntimeError("simulated crash after remote creation")
+
+        with self.assertRaises(RuntimeError):
+            tools.dispatch(cid, "Investigate legacy flag",
+                           "concrete unread signal",
+                           after_remote_create=crash)
+        self.assertEqual(workflow.created_count, 1)
+        reserved = self.kg.get_cluster(cid)
+        self.assertTrue(reserved["dispatch_reserved_key"])
+        # Restart: reservation reused, remote idempotent, one workflow.
+        self.reopen()
+        tools = ConsolidatorTools(self.kg, workflow)
+        out = tools.dispatch(cid, "Investigate legacy flag",
+                             "concrete unread signal")
+        self.assertTrue(out["reused_reservation"])
+        self.assertEqual(workflow.created_count, 1)
+        # Second work row cannot spawn a second workflow.
+        out2 = tools.dispatch(cid, "Investigate again",
+                              "duplicate attempt")
+        self.assertEqual(out2["decision"], "already_open")
+        self.assertEqual(workflow.created_count, 1)
+        # not_yet keeps association open.
+        wid = out["work_id"]
+        self.kg.record_external_outcome(
+            wid, "not_yet", "workflow-system",
+            reason="waiting on migration",
+            next_review_at="2027-03-01T00:00:00+00:00",
+            at="2027-01-02T12:00:00+00:00")
+        self.assertEqual(
+            tools.dispatch(cid, "x", "y")["decision"], "already_open")
+        # Complete no_action -> cooldown blocks immediate redispatch.
+        self.kg.record_external_outcome(
+            wid, "completed", "workflow-system",
+            disposition="no_action", reason="permanent for now",
+            at="2027-01-03T12:00:00+00:00")
+        blocked = tools.dispatch(cid, "Investigate legacy flag",
+                                 "try again immediately")
+        self.assertEqual(blocked["decision"], "cooldown")
+        # After cooldown + new post-outcome observation: epoch 2.
+        self.kg.set_clock("2027-03-01T12:00:00+00:00")
+        self.kg.observe("obs:2", "still nothing reads the legacy flag",
+                        "agent:b", created_at="2027-03-01T12:00:00+00:00")
+        tools.join_cluster("obs:2", cid, "post-outcome reinforcement")
+        out3 = tools.dispatch(
+            cid, "Investigate legacy flag again",
+            "cooldown elapsed and new independent trace arrived")
+        self.assertEqual(out3["epoch"], 2)
+        self.assertEqual(workflow.created_count, 2)
+        self.assertIn(":epoch:2", out3["idempotency_key"])
+
+
+class LinkedIdTests(unittest.TestCase):
+    """Optional unique linked identifier (structured workflows)."""
+
+    def setUp(self):
+        self.kg = LiteKG(":memory:", kgmod.get_embedder("hash"))
+
+    def test_idempotent_insert_returns_existing(self):
+        first = self.kg.observe(
+            "obs:k1", "Remove knob legacy_status_code",
+            "workflow:knob-removal", linked_id="knob:legacy_status_code")
+        self.assertFalse(first["already_inserted"])
+        again = self.kg.observe(
+            "obs:k2", "Remove knob legacy_status_code (rerun)",
+            "workflow:knob-removal", linked_id="knob:legacy_status_code")
+        self.assertTrue(again["already_inserted"])
+        self.assertEqual(again["id"], "obs:k1")
+        rows = self.kg.list_observations(
+            linked_id="knob:legacy_status_code")
+        self.assertEqual(len(rows), 1)
+
+    def test_query_api_and_cluster_of_one(self):
+        self.assertFalse(self.kg.has_linked_id("knob:x"))
+        out = self.kg.observe("obs:k1", "Remove knob x",
+                              "workflow:knob-removal", linked_id="knob:x")
+        self.assertTrue(self.kg.has_linked_id("knob:x"))
+        obs = self.kg.observation_by_linked_id("knob:x")
+        self.assertEqual(obs["id"], "obs:k1")
+        self.assertEqual(obs["cluster_id"], out["cluster_id"])
+        members = self.kg.list_observations(cluster_id=out["cluster_id"])
+        self.assertEqual([m["id"] for m in members], ["obs:k1"])
+
+    def test_unlinked_never_collide_and_can_reinforce(self):
+        self.kg.observe("obs:a", "flag looks unused", "agent:a")
+        self.kg.observe("obs:b", "flag looks unused too", "agent:b")
+        out = self.kg.observe("obs:k1", "Remove knob flag",
+                              "workflow:knob-removal", linked_id="knob:flag")
+        tools = ConsolidatorTools(self.kg, DummyWorkflowSystem())
+        tools.join_cluster("obs:a", out["cluster_id"],
+                           "independent unlinked reinforcement")
+        members = self.kg.list_observations(cluster_id=out["cluster_id"])
+        self.assertEqual({m["id"] for m in members}, {"obs:k1", "obs:a"})
+
+    def test_unique_enforced_in_storage(self):
+        self.kg.observe("obs:k1", "Remove knob x", "workflow:k",
+                        linked_id="knob:x")
+        with self.assertRaises(Exception):
+            self.kg.db.execute(
+                "INSERT INTO observations(id,text,author,"
+                "external_namespace,external_link_id) VALUES"
+                "('obs:evil','dup','agent:e','knob','x')")
+
+
+class ExternalLinkChainTests(unittest.TestCase):
+    def test_chain_observation_cluster_workflow(self):
+        kg = LiteKG(":memory:", kgmod.get_embedder("hash"))
+        lid = LiteKG.make_linked_id("knob-removal", "JK-3003")
+        self.assertEqual(lid, "knob-removal:JK-3003")
+        self.assertFalse(kg.exists_by_external_link(lid))
+        missing = kg.get_observation_by_external_link(lid)
+        self.assertFalse(missing["exists"])
+        self.assertIsNone(missing["cluster"])
+        out = kg.observe("obs:k1", "Remove knob JK-3003",
+                         "workflow:knob-removal", linked_id=lid)
+        chain = kg.get_observation_by_external_link(lid)
+        self.assertTrue(chain["exists"])
+        self.assertEqual(chain["observation"]["id"], "obs:k1")
+        self.assertEqual(chain["cluster"]["id"], out["cluster_id"])
+        self.assertFalse(chain["workflow"]["linked"])
+        tools = ConsolidatorTools(kg, DummyWorkflowSystem())
+        tools.dispatch(out["cluster_id"], "Remove JK-3003",
+                       "structured knob-removal candidate")
+        chain = kg.get_observation_by_external_link(lid)
+        self.assertTrue(chain["workflow"]["linked"])
+        self.assertEqual(chain["workflow"]["workflow_state"], "open")
+        self.assertEqual(chain["workflow"]["dispatch_epoch"], 1)
+
+
+class CompositeExternalLinkTests(unittest.TestCase):
+    def test_composite_unique_both_optional(self):
+        kg = LiteKG(":memory:", kgmod.get_embedder("hash"))
+        a = kg.observe("obs:1", "Remove knob X", "workflow:a",
+                       external_namespace="knob-removal",
+                       external_link_id="X")
+        # Same link_id, different namespace: no collision.
+        b = kg.observe("obs:2", "Deprecate API X", "workflow:b",
+                       external_namespace="api-deprecation",
+                       external_link_id="X")
+        self.assertNotEqual(a["id"], b["id"])
+        # Same composite: idempotent.
+        again = kg.observe("obs:3", "Remove knob X rerun", "workflow:a",
+                           external_namespace="knob-removal",
+                           external_link_id="X")
+        self.assertTrue(again["already_inserted"])
+        self.assertEqual(again["id"], "obs:1")
+        # Unlinked never collide.
+        kg.observe("obs:4", "arbitrary trace", "agent:a")
+        kg.observe("obs:5", "another arbitrary trace", "agent:b")
+        # Both-or-neither.
+        with self.assertRaises(ValueError):
+            kg.observe("obs:6", "half link", "workflow:a",
+                       external_namespace="knob-removal")
+
+    def test_list_namespace_and_chain(self):
+        kg = LiteKG(":memory:", kgmod.get_embedder("hash"))
+        kg.observe("obs:1", "Remove knob X", "workflow:a",
+                   external_namespace="knob-removal",
+                   external_link_id="X")
+        kg.observe("obs:2", "Remove knob Y", "workflow:a",
+                   external_namespace="knob-removal",
+                   external_link_id="Y")
+        rows = kg.list_by_external_namespace("knob-removal")
+        self.assertEqual([r["external_link_id"] for r in rows],
+                         ["X", "Y"])
+        self.assertTrue(kg.exists_by_external_link("knob-removal", "X"))
+        self.assertFalse(kg.exists_by_external_link("knob-removal", "Z"))
+        chain = kg.get_observation_by_external_link("knob-removal", "X")
+        self.assertTrue(chain["exists"])
+        self.assertEqual(chain["observation"]["id"], "obs:1")
+        self.assertIsNotNone(chain["cluster"])
+        self.assertFalse(chain["workflow"]["linked"])

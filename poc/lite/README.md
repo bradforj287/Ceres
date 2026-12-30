@@ -30,7 +30,11 @@ Design: `docs/LITE-DESIGN.md` (stigmergic core) and
 
 | File | What |
 |---|---|
-| `core.py` | LiteKG storage + Consolidator + dispatch/outcome/recall |
+| `core.py` | LiteKG storage + pipeline Consolidator baseline + dispatch/outcome/recall |
+| `agentic.py` | **Primary path:** fully agentic consolidator, playbook + tools, cluster-owned dispatch reservation |
+| `agentic_eval.py` | Acceptance fixtures: agent-selected retrieval/dispatch/defer |
+| `taskd_trial.py` | Overlapping-observer realistic trial, raw/pipeline/agentic replay, blind review |
+| `demo.py` | Agentic demo (`--path pipeline` for baseline) |
 | `longitudinal.py` | 90-day / 33-checkpoint sim, Lite swapped in |
 | `full_sim.py` | Standing planted-codebase full simulation, Lite |
 | `external.py` | Raytracer external trial / replay, Lite |

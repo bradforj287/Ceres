@@ -76,3 +76,13 @@ cheap arbitrary observations
 Rich query API over observations/clusters/history/workflow epochs
 for investigator agents, UI, and observability. At most one open
 workflow per cluster. Generic workflow terminology only.
+
+
+## Agentic consolidator lesson (Dec 29, 2026)
+
+A pipeline that chooses retrieval order in code and asks a model to
+judge selected pairs does not prove agent consolidation. The agent
+must own tool choice: read summaries when they fit, search when they
+do not, inspect traces when unclear, preserve competing claims, and
+explain dispatch/defer from actual evidence. Code keeps only
+invariants: atomic writes, eligibility, cooldowns, workflow identity.

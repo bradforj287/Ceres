@@ -29,7 +29,7 @@ These have direct, dated, reproducible evidence in
 `poc/longitudinal-results/`:
 
 - **The two halves coexist.** Structured ID-keyed sync (golden
-  path) and fuzzy observatilocallyng share one graph; an agent
+  path) and fuzzy observation mining share one graph; an agent
   observation ("knob X is permanent") correctly abandons
   structured removal work without corrupting the structured lane.
 - **Embeddings are a candidate generator, not a decider.** Measured:
@@ -61,7 +61,7 @@ These have direct, dated, reproducible evidence in
   signal-first triage, dirty-tracked mining) remove model calls
   without changing designed-scenario outcomes.
 - **First external contact did not collapse the mechanisms.**
-  On `java-raytracer` (97 commits, 41 Java files, ~3,054 LOC,
+  On `maintainers-java-raytracer` (97 commits, 41 Java files, ~3,054 LOC,
   no tests; detail in `poc/external-results/README.md`), four
   concurrent explorers found real defects, lookalike entities did
   not merge, true renames merged to current canonical identity,
@@ -85,7 +85,7 @@ These have direct, dated, reproducible evidence in
 
 Reasonable extrapolations with indirect support only:
 
-- **A cheap remote judge (small/cheap remote or below) would outperform
+- **A cheap remote judge (Sonnet-grade or below) would outperform
   the local model** on verdict quality and probably on cost per
   correct verdict. Plausible from general model capability; never
   measured here. Prompt sensitivity could also invert it.
@@ -227,7 +227,7 @@ not another self-designed checkpoint.
 Direction change: full Ceres is done as a direction, retained as
 lessons learned (`LESSONS-LEARNED.md`). Ceres Lite (`poc/lite/`,
 `LITE-DESIGN.md`, `LITE-ONE-PAGER.md`, `LITE.md`) is the
-stigmergic-core candidate. Headline local model/BGE-M3 evidence:
+stigmergic-core candidate. Headline LocalModel/BGE-M3 evidence:
 arbitrary-observation pairs 29/30 with 0 false merges/splits;
 raytracer replay 136 non-explorer consolidation calls excl. replay
 vs full Ceres 247 on identical explorer input, comparable candidate
@@ -241,3 +241,26 @@ validity, judge calibration, precision, trust/poisoning, distributed
 consistency. Next evidence: longitudinal v3, shortlist-vs-agent-only
 clustering economics, larger realistic trial with dummy workflow
 outcomes in the loop.
+
+## Agentic consolidator + Task D (2026-12-29)
+
+- Fully agentic consolidator is the primary Lite path; fixed-sequence
+  pipeline retained as comparison baseline only.
+- Acceptance A fixtures (small summaries-first zero semantic search;
+  large buried match + opposing claim + high-impact singleton + repeated
+  weak defer) pass scripted; local-model runs pass large fixture and
+  usually small (one run deferred instead of dispatching — variance
+  recorded, playbook tightened).
+- Acceptance B: six atomic observations, cap two/pass, restart between
+  passes, unclustered 4/2/0, fourth pass zero model work — regression test.
+- Acceptance C: cluster-owned dispatch reservation, crash-after-remote
+  reuse, two work rows one cluster, not_yet, cooldown, epoch-2 —
+  regression test.
+- Acceptance D: overlapping-observer frozen replay, raw vs pipeline vs
+  agentic, blind review. Agentic local-model economics poor at this
+  scale (21.6k tokens/verified issue vs raw 305); coverage 15/23 vs raw
+  23/23. See docs/LITE.md. Stronger model / larger volume unmeasured.
+- Composite external link (`external_namespace` + `external_link_id`,
+  both optional, composite-unique, idempotent insert, namespace list,
+  observation→cluster→workflow chain query, cluster of one until
+  reinforced) implemented with tests/demo.

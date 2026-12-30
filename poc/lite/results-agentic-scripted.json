@@ -1,0 +1,885 @@
+{
+ "judge": "scripted",
+ "embedding_model": "hash",
+ "fixtures": [
+  {
+   "fixture": "small",
+   "checks": {
+    "paraphrases_grouped": true,
+    "zero_semantic_searches": true,
+    "read_summaries_early": true,
+    "dispatched": true
+   },
+   "result": {
+    "batch": [
+     "obs:a",
+     "obs:b"
+    ],
+    "deferred_unclustered": 0,
+    "remaining_unclustered_in_batch": [],
+    "model_calls": 6,
+    "tool_calls": [
+     {
+      "tool": "list_cluster_summaries",
+      "args": {}
+     },
+     {
+      "tool": "join_cluster",
+      "args": {
+       "observation_id": "obs:a",
+       "cluster_id": "cluster:11603005-5ba7-4a31-ba3b-95017582fb6c",
+       "reason": "paraphrase of unread flag"
+      }
+     },
+     {
+      "tool": "join_cluster",
+      "args": {
+       "observation_id": "obs:b",
+       "cluster_id": "cluster:11603005-5ba7-4a31-ba3b-95017582fb6c",
+       "reason": "no consumers = unread"
+      }
+     },
+     {
+      "tool": "prior_workflow_outcomes",
+      "args": {
+       "cluster_id": "cluster:11603005-5ba7-4a31-ba3b-95017582fb6c"
+      }
+     },
+     {
+      "tool": "dispatch",
+      "args": {
+       "cluster_id": "cluster:11603005-5ba7-4a31-ba3b-95017582fb6c",
+       "title": "Investigate removing legacy_status_code",
+       "rationale": "three independent traces agree the flag is unread; concrete removal candidate, no prior workflow"
+      }
+     }
+    ],
+    "transcript": [
+     {
+      "tool": "list_cluster_summaries",
+      "args": {},
+      "reason": "summaries fit; read together before searching",
+      "result": {
+       "count": 1,
+       "items": [
+        {
+         "id": "cluster:11603005-5ba7-4a31-ba3b-95017582fb6c",
+         "representative_text": "legacy_status_code appears unread",
+         "embedding_model": "hash-bow (non-semantic test embedder)",
+         "entity_id": null,
+         "work_id": null,
+         "reinforcement": 1,
+         "distinct_authors": 1,
+         "status": "open",
+         "workflow_id": null,
+         "dispatch_epoch": 0,
+         "idempotency_key": null,
+         "cooldown_until": null,
+         "expires_at": "2027-04-01T12:00:00+00:00",
+         "next_review_at": null,
+         "drop_count": 0,
+         "guid": "33b8c2df-f7a4-4b5a-b6d3-868a35c23bee",
+         "workflow_state": null,
+         "disposition": null,
+         "dispatch_reserved_epoch": null,
+         "dispatch_reserved_key": null,
+         "dispatch_reserved_at": null,
+         "dispatch_decision": null,
+         "dispatch_decision_reason": null,
+         "dispatch_decided_at": null,
+         "outcome_at": null,
+         "outcome_reason": null,
+         "created_at": "2027-01-01T12:00:00+00:00",
+         "updated_at": "2027-01-01T12:00:00+00:00",
+         "member_observation_ids": {
+          "count": 1,
+          "items": [
+           "seed:1"
+          ]
+         },
+         "authors": {
+          "count": 1,
+          "items": [
+           "agent:seed"
+          ]
+         }
+        }
+       ]
+      }
+     },
+     {
+      "tool": "join_cluster",
+      "args": {
+       "observation_id": "obs:a",
+       "cluster_id": "cluster:11603005-5ba7-4a31-ba3b-95017582fb6c",
+       "reason": "paraphrase of unread flag"
+      },
+      "reason": "same issue, agreeing claim",
+      "result": {
+       "id": "cluster:11603005-5ba7-4a31-ba3b-95017582fb6c",
+       "representative_text": "legacy_status_code appears unread",
+       "embedding_model": "hash-bow (non-semantic test embedder)",
+       "entity_id": null,
+       "work_id": null,
+       "reinforcement": 2,
+       "distinct_authors": 2,
+       "status": "open",
+       "workflow_id": null,
+       "dispatch_epoch": 0,
+       "idempotency_key": null,
+       "cooldown_until": null,
+       "expires_at": "2027-04-01T12:00:00+00:00",
+       "next_review_at": null,
+       "drop_count": 0,
+       "guid": "33b8c2df-f7a4-4b5a-b6d3-868a35c23bee",
+       "workflow_state": null,
+       "disposition": null,
+       "dispatch_reserved_epoch": null,
+       "dispatch_reserved_key": null,
+       "dispatch_reserved_at": null,
+       "dispatch_decision": null,
+       "dispatch_decision_reason": null,
+       "dispatch_decided_at": null,
+       "outcome_at": null,
+       "outcome_reason": null,
+       "created_at": "2027-01-01T12:00:00+00:00",
+       "updated_at": "2027-01-01T12:00:00+00:00",
+       "observation_ids": [
+        "obs:a",
+        "seed:1"
+       ]
+      }
+     },
+     {
+      "tool": "join_cluster",
+      "args": {
+       "observation_id": "obs:b",
+       "cluster_id": "cluster:11603005-5ba7-4a31-ba3b-95017582fb6c",
+       "reason": "no consumers = unread"
+      },
+      "reason": "same issue, independent author",
+      "result": {
+       "id": "cluster:11603005-5ba7-4a31-ba3b-95017582fb6c",
+       "representative_text": "legacy_status_code appears unread",
+       "embedding_model": "hash-bow (non-semantic test embedder)",
+       "entity_id": null,
+       "work_id": null,
+       "reinforcement": 3,
+       "distinct_authors": 3,
+       "status": "open",
+       "workflow_id": null,
+       "dispatch_epoch": 0,
+       "idempotency_key": null,
+       "cooldown_until": null,
+       "expires_at": "2027-04-01T12:00:00+00:00",
+       "next_review_at": null,
+       "drop_count": 0,
+       "guid": "33b8c2df-f7a4-4b5a-b6d3-868a35c23bee",
+       "workflow_state": null,
+       "disposition": null,
+       "dispatch_reserved_epoch": null,
+       "dispatch_reserved_key": null,
+       "dispatch_reserved_at": null,
+       "dispatch_decision": null,
+       "dispatch_decision_reason": null,
+       "dispatch_decided_at": null,
+       "outcome_at": null,
+       "outcome_reason": null,
+       "created_at": "2027-01-01T12:00:00+00:00",
+       "updated_at": "2027-01-01T12:00:00+00:00",
+       "observation_ids": [
+        "obs:a",
+        "obs:b",
+        "seed:1"
+       ]
+      }
+     },
+     {
+      "tool": "prior_workflow_outcomes",
+      "args": {
+       "cluster_id": "cluster:11603005-5ba7-4a31-ba3b-95017582fb6c"
+      },
+      "reason": "check existing investigation before dispatch",
+      "result": {
+       "cluster_id": "cluster:11603005-5ba7-4a31-ba3b-95017582fb6c",
+       "cluster_status": "open",
+       "workflow_state": null,
+       "disposition": null,
+       "cooldown_until": null,
+       "expires_at": "2027-04-01T12:00:00+00:00",
+       "dispatch_epoch": 0,
+       "reserved_epoch": null,
+       "reserved_key": null,
+       "work_items": {
+        "count": 0,
+        "items": []
+       }
+      }
+     },
+     {
+      "tool": "dispatch",
+      "args": {
+       "cluster_id": "cluster:11603005-5ba7-4a31-ba3b-95017582fb6c",
+       "title": "Investigate removing legacy_status_code",
+       "rationale": "three independent traces agree the flag is unread; concrete removal candidate, no prior workflow"
+      },
+      "reason": "merits a workflow slot now",
+      "result": {
+       "cluster_id": "cluster:11603005-5ba7-4a31-ba3b-95017582fb6c",
+       "decision": "reserved",
+       "work_id": "work:cluster-33b8c2df-f7a4-4b5a-b6d3-868a35c23bee-epoch-1",
+       "epoch": 1,
+       "idempotency_key": "cluster:33b8c2df-f7a4-4b5a-b6d3-868a35c23bee:epoch:1",
+       "reused_reservation": false,
+       "client_id": "cluster:33b8c2df-f7a4-4b5a-b6d3-868a35c23bee:epoch:1",
+       "dispatched": true,
+       "workflow_id": "W-c9f00667",
+       "idempotent_replay": false
+      }
+     },
+     {
+      "tool": "finish",
+      "args": {
+       "summary": "grouped+dispatched"
+      },
+      "reason": "batch complete"
+     }
+    ],
+    "approx_tokens": 9203,
+    "paused": null,
+    "summary": "grouped+dispatched",
+    "playbook": "You are the Ceres Lite consolidator agent. Your two jobs:\n1. Cluster the bounded batch of unclustered observations given to you.\n2. Decide, per affected cluster, whether to dispatch a workflow item\n   now or defer, with a specific evidence-based reason.\n\nPersistent playbook:\n- Be economical: one retrieval pass, then act. Do not re-list or\n  re-search what you already saw this pass.\n- Check counts first. If active cluster summaries fit comfortably\n  (roughly <=30), read them together before searching. If many,\n  search by meaning/keyword instead of listing everything.\n- If a match is unclear, try another search (meaning, then keyword,\n  or vice versa) and inspect original traces before deciding.\n- Ask separately: same maintenance issue? Do the claims agree, or\n  are they competing/opposing? Preserve competing claims in separate\n  clusters; never merge opposing claims into one signal.\n- Count independent support separately from repeated reports by the\n  same author. Reinforcement is evidence, not a dispatch threshold.\n- A high-impact singleton in a quiet area may merit dispatch. A\n  heavily repeated weak/cosmetic signal may merit deferral.\n- Corroborated concrete cleanup with no prior workflow normally\n  merits dispatch; deferral needs a specific blocker, not caution.\n- Also disposition affected high-reinforcement undispatched\n  clusters you encounter: repeated weak/cosmetic signals should be\n  explicitly deferred with reason, not silently ignored.\n- Before dispatching a pre-existing cluster, check prior workflow\n  outcomes including expired/suppressed/completed/no_action; a\n  cluster you just created has none. Explain why it merits a slot.\n- Embeddings are first-class retrieval tools, not decisions. You may\n  cluster without semantic search when summaries suffice.\n- Bias false splits over false merges.\n- Before finish, dispatch or defer every cluster you created or\n  joined in this pass, with a specific reason.\n- Finish only when every batch observation is clustered, or pause\n  explicitly when a bound is reached. Unfinished observations stay\n  unclustered for the next pass.\n\nReply with exactly one JSON object per turn:\n{\"tool\": \"<tool name>\", \"args\": {...}, \"reason\": \"<why this tool now>\"}\nUse {\"tool\": \"finish\", \"args\": {\"summary\": \"...\"}, \"reason\": \"...\"}\nwhen done. No prose outside JSON.\n"
+   },
+   "cluster": {
+    "id": "cluster:11603005-5ba7-4a31-ba3b-95017582fb6c",
+    "guid": "33b8c2df-f7a4-4b5a-b6d3-868a35c23bee",
+    "status": "dispatched",
+    "workflow_state": "open",
+    "reinforcement": 3,
+    "distinct_authors": 3,
+    "workflow_id": "W-c9f00667",
+    "dispatch_epoch": 1,
+    "dispatch_decision_reason": "three independent traces agree the flag is unread; concrete removal candidate, no prior workflow"
+   }
+  },
+  {
+   "fixture": "large",
+   "n_noise_clusters": 60,
+   "checks": {
+    "buried_match_found": true,
+    "opposing_preserved_separate": true,
+    "singleton_dispatched": true,
+    "repeated_weak_deferred": true,
+    "used_retrieval_tool": true
+   },
+   "result": {
+    "batch": [
+     "obs:buried",
+     "obs:opposing",
+     "obs:singleton",
+     "obs:weak-new"
+    ],
+    "deferred_unclustered": 0,
+    "remaining_unclustered_in_batch": [],
+    "model_calls": 10,
+    "tool_calls": [
+     {
+      "tool": "counts",
+      "args": {}
+     },
+     {
+      "tool": "search_meaning",
+      "args": {
+       "query": "retry queue drops jobs disk full",
+       "k": 5
+      }
+     },
+     {
+      "tool": "inspect_cluster",
+      "args": {
+       "cluster_id": "cluster:da278702-f3e0-43d8-9f17-6308d4a1db7a"
+      }
+     },
+     {
+      "tool": "join_cluster",
+      "args": {
+       "observation_id": "obs:buried",
+       "cluster_id": "cluster:da278702-f3e0-43d8-9f17-6308d4a1db7a",
+       "reason": "same silent-drop issue, agreeing"
+      }
+     },
+     {
+      "tool": "preserve_competing",
+      "args": {
+       "observation_id": "obs:opposing",
+       "competing_cluster_id": "cluster:da278702-f3e0-43d8-9f17-6308d4a1db7a",
+       "summary": "retry-queue dropping on disk full is intentional backpressure",
+       "reason": "same issue, opposing claim; preserve"
+      }
+     },
+     {
+      "tool": "create_cluster",
+      "args": {
+       "observation_id": "obs:singleton",
+       "summary": "revoked auth tokens never expire",
+       "reason": "new high-impact issue"
+      }
+     },
+     {
+      "tool": "join_cluster",
+      "args": {
+       "observation_id": "obs:weak-new",
+       "cluster_id": "cluster:fdc51138-e714-4d7d-a7cc-a92727fb6c32",
+       "reason": "another repeat of cosmetic alignment"
+      }
+     },
+     {
+      "tool": "defer",
+      "args": {
+       "cluster_id": "cluster:fdc51138-e714-4d7d-a7cc-a92727fb6c32",
+       "reason": "six reports but cosmetic one-pixel alignment; repeated weak signal does not merit a workflow slot now"
+      }
+     },
+     {
+      "tool": "dispatch",
+      "args": {
+       "cluster_id": "cluster:405a3694-91ed-43f2-bfc1-e274d30020cf",
+       "title": "Investigate revoked-token expiry",
+       "rationale": "single observation but security-critical: revoked sessions valid indefinitely; quiet area, concrete evidence"
+      }
+     }
+    ],
+    "transcript": [
+     {
+      "tool": "counts",
+      "args": {},
+      "reason": "assess volume before choosing retrieval",
+      "result": {
+       "observations_by_status": {
+        "active": 71
+       },
+       "unclustered_active": 4,
+       "clusters_by_status": {
+        "open": 62
+       },
+       "clusters_by_workflow_state": {
+        "null": 62
+       },
+       "work_by_status": {},
+       "active_clusters": 62
+      }
+     },
+     {
+      "tool": "search_meaning",
+      "args": {
+       "query": "retry queue drops jobs disk full",
+       "k": 5
+      },
+      "reason": "too many summaries; locate buried match by meaning",
+      "result": {
+       "count": 5,
+       "items": [
+        {
+         "id": "cluster:da278702-f3e0-43d8-9f17-6308d4a1db7a",
+         "representative_text": "retry queue silently drops jobs on disk full",
+         "embedding_model": "hash-bow (non-semantic test embedder)",
+         "entity_id": null,
+         "work_id": null,
+         "reinforcement": 1,
+         "distinct_authors": 1,
+         "status": "open",
+         "workflow_id": null,
+         "dispatch_epoch": 0,
+         "idempotency_key": null,
+         "cooldown_until": null,
+         "expires_at": "2027-04-01T12:00:00+00:00",
+         "next_review_at": null,
+         "drop_count": 0,
+         "guid": "8bd7fc49-05b7-4733-8fe4-251df1c46090",
+         "workflow_state": null,
+         "disposition": null,
+         "dispatch_reserved_epoch": null,
+         "dispatch_reserved_key": null,
+         "dispatch_reserved_at": null,
+         "dispatch_decision": null,
+         "dispatch_decision_reason": null,
+         "dispatch_decided_at": null,
+         "outcome_at": null,
+         "outcome_reason": null,
+         "created_at": "2027-01-01T12:00:00+00:00",
+         "updated_at": "2027-01-01T12:00:00+00:00",
+         "member_observation_ids": {
+          "count": 1,
+          "items": [
+           "seed:buried"
+          ]
+         },
+         "authors": {
+          "count": 1,
+          "items": [
+           "agent:seed"
+          ]
+         },
+         "similarity": 0.5893
+        },
+        {
+         "id": "cluster:0f38f86f-86d6-4a99-85b7-a338016462cd",
+         "representative_text": "stale comment in module_0",
+         "embedding_model": "hash-bow (non-semantic test embedder)",
+         "entity_id": null,
+         "work_id": null,
+         "reinforcement": 1,
+         "distinct_authors": 1,
+         "status": "open",
+         "workflow_id": null,
+         "dispatch_epoch": 0,
+         "idempotency_key": null,
+         "cooldown_until": null,
+         "expires_at": "2027-04-01T12:00:00+00:00",
+         "next_review_at": null,
+         "drop_count": 0,
+         "guid": "233961ad-ab11-4fd5-bdad-2150071d78c2",
+         "workflow_state": null,
+         "disposition": null,
+         "dispatch_reserved_epoch": null,
+         "dispatch_reserved_key": null,
+         "dispatch_reserved_at": null,
+         "dispatch_decision": null,
+         "dispatch_decision_reason": null,
+         "dispatch_decided_at": null,
+         "outcome_at": null,
+         "outcome_reason": null,
+         "created_at": "2027-01-01T12:00:00+00:00",
+         "updated_at": "2027-01-01T12:00:00+00:00",
+         "member_observation_ids": {
+          "count": 1,
+          "items": [
+           "seed:noise-0"
+          ]
+         },
+         "authors": {
+          "count": 1,
+          "items": [
+           "agent:seed"
+          ]
+         },
+         "similarity": 0.0
+        },
+        {
+         "id": "cluster:e0fe6522-56b2-46e5-a3a6-833359eb9d97",
+         "representative_text": "stale comment in module_1",
+         "embedding_model": "hash-bow (non-semantic test embedder)",
+         "entity_id": null,
+         "work_id": null,
+         "reinforcement": 1,
+         "distinct_authors": 1,
+         "status": "open",
+         "workflow_id": null,
+         "dispatch_epoch": 0,
+         "idempotency_key": null,
+         "cooldown_until": null,
+         "expires_at": "2027-04-01T12:00:00+00:00",
+         "next_review_at": null,
+         "drop_count": 0,
+         "guid": "2f1b531a-7627-43f4-8f07-dc6bf67cd5b0",
+         "workflow_state": null,
+         "disposition": null,
+         "dispatch_reserved_epoch": null,
+         "dispatch_reserved_key": null,
+         "dispatch_reserved_at": null,
+         "dispatch_decision": null,
+         "dispatch_decision_reason": null,
+         "dispatch_decided_at": null,
+         "outcome_at": null,
+         "outcome_reason": null,
+         "created_at": "2027-01-01T12:00:00+00:00",
+         "updated_at": "2027-01-01T12:00:00+00:00",
+         "member_observation_ids": {
+          "count": 1,
+          "items": [
+           "seed:noise-1"
+          ]
+         },
+         "authors": {
+          "count": 1,
+          "items": [
+           "agent:seed"
+          ]
+         },
+         "similarity": 0.0
+        },
+        {
+         "id": "cluster:a99e54ee-b6d7-46e2-8101-f007d416809a",
+         "representative_text": "stale comment in module_2",
+         "embedding_model": "hash-bow (non-semantic test embedder)",
+         "entity_id": null,
+         "work_id": null,
+         "reinforcement": 1,
+         "distinct_authors": 1,
+         "status": "open",
+         "workflow_id": null,
+         "dispatch_epoch": 0,
+         "idempotency_key": null,
+         "cooldown_until": null,
+         "expires_at": "2027-04-01T12:00:00+00:00",
+         "next_review_at": null,
+         "drop_count": 0,
+         "guid": "b8978be0-89cf-41fc-9cea-e1b897c4a404",
+         "workflow_state": null,
+         "disposition": null,
+         "dispatch_reserved_epoch": null,
+         "dispatch_reserved_key": null,
+         "dispatch_reserved_at": null,
+         "dispatch_decision": null,
+         "dispatch_decision_reason": null,
+         "dispatch_decided_at": null,
+         "outcome_at": null,
+         "outcome_reason": null,
+         "created_at": "2027-01-01T12:00:00+00:00",
+         "updated_at": "2027-01-01T12:00:00+00:00",
+         "member_observation_ids": {
+          "count": 1,
+          "items": [
+           "seed:noise-2"
+          ]
+         },
+         "authors": {
+          "count": 1,
+          "items": [
+           "agent:seed"
+          ]
+         },
+         "similarity": 0.0
+        },
+        {
+         "id": "cluster:f7e77cb3-57cf-48f0-8288-647bbee56f62",
+         "representative_text": "stale comment in module_3",
+         "embedding_model": "hash-bow (non-semantic test embedder)",
+         "entity_id": null,
+         "work_id": null,
+         "reinforcement": 1,
+         "distinct_authors": 1,
+         "status": "open",
+         "workflow_id": null,
+         "dispatch_epoch": 0,
+         "idempotency_key": null,
+         "cooldown_until": null,
+         "expires_at": "2027-04-01T12:00:00+00:00",
+         "next_review_at": null,
+         "drop_count": 0,
+         "guid": "ca5c5dce-bbed-44d4-b545-dd358904f1f4",
+         "workflow_state": null,
+         "disposition": null,
+         "dispatch_reserved_epoch": null,
+         "dispatch_reserved_key": null,
+         "dispatch_reserved_at": null,
+         "dispatch_decision": null,
+         "dispatch_decision_reason": null,
+         "dispatch_decided_at": null,
+         "outcome_at": null,
+         "outcome_reason": null,
+         "created_at": "2027-01-01T12:00:00+00:00",
+         "updated_at": "2027-01-01T12:00:00+00:00",
+         "member_observation_ids": {
+          "count": 1,
+          "items": [
+           "seed:noise-3"
+          ]
+         },
+         "authors": {
+          "count": 1,
+          "items": [
+           "agent:seed"
+          ]
+         },
+         "similarity": 0.0
+        }
+       ]
+      }
+     },
+     {
+      "tool": "inspect_cluster",
+      "args": {
+       "cluster_id": "cluster:da278702-f3e0-43d8-9f17-6308d4a1db7a"
+      },
+      "reason": "verify original traces before joining",
+      "result": {
+       "id": "cluster:da278702-f3e0-43d8-9f17-6308d4a1db7a",
+       "representative_text": "retry queue silently drops jobs on disk full",
+       "embedding_model": "hash-bow (non-semantic test embedder)",
+       "entity_id": null,
+       "work_id": null,
+       "reinforcement": 1,
+       "distinct_authors": 1,
+       "status": "open",
+       "workflow_id": null,
+       "dispatch_epoch": 0,
+       "idempotency_key": null,
+       "cooldown_until": null,
+       "expires_at": "2027-04-01T12:00:00+00:00",
+       "next_review_at": null,
+       "drop_count": 0,
+       "guid": "8bd7fc49-05b7-4733-8fe4-251df1c46090",
+       "workflow_state": null,
+       "disposition": null,
+       "dispatch_reserved_epoch": null,
+       "dispatch_reserved_key": null,
+       "dispatch_reserved_at": null,
+       "dispatch_decision": null,
+       "dispatch_decision_reason": null,
+       "dispatch_decided_at": null,
+       "outcome_at": null,
+       "outcome_reason": null,
+       "created_at": "2027-01-01T12:00:00+00:00",
+       "updated_at": "2027-01-01T12:00:00+00:00",
+       "observation_ids": [
+        "seed:buried"
+       ]
+      }
+     },
+     {
+      "tool": "join_cluster",
+      "args": {
+       "observation_id": "obs:buried",
+       "cluster_id": "cluster:da278702-f3e0-43d8-9f17-6308d4a1db7a",
+       "reason": "same silent-drop issue, agreeing"
+      },
+      "reason": "buried paraphrase found",
+      "result": {
+       "id": "cluster:da278702-f3e0-43d8-9f17-6308d4a1db7a",
+       "representative_text": "retry queue silently drops jobs on disk full",
+       "embedding_model": "hash-bow (non-semantic test embedder)",
+       "entity_id": null,
+       "work_id": null,
+       "reinforcement": 2,
+       "distinct_authors": 2,
+       "status": "open",
+       "workflow_id": null,
+       "dispatch_epoch": 0,
+       "idempotency_key": null,
+       "cooldown_until": null,
+       "expires_at": "2027-04-01T12:00:00+00:00",
+       "next_review_at": null,
+       "drop_count": 0,
+       "guid": "8bd7fc49-05b7-4733-8fe4-251df1c46090",
+       "workflow_state": null,
+       "disposition": null,
+       "dispatch_reserved_epoch": null,
+       "dispatch_reserved_key": null,
+       "dispatch_reserved_at": null,
+       "dispatch_decision": null,
+       "dispatch_decision_reason": null,
+       "dispatch_decided_at": null,
+       "outcome_at": null,
+       "outcome_reason": null,
+       "created_at": "2027-01-01T12:00:00+00:00",
+       "updated_at": "2027-01-01T12:00:00+00:00",
+       "observation_ids": [
+        "obs:buried",
+        "seed:buried"
+       ]
+      }
+     },
+     {
+      "tool": "preserve_competing",
+      "args": {
+       "observation_id": "obs:opposing",
+       "competing_cluster_id": "cluster:da278702-f3e0-43d8-9f17-6308d4a1db7a",
+       "summary": "retry-queue dropping on disk full is intentional backpressure",
+       "reason": "same issue, opposing claim; preserve"
+      },
+      "reason": "competing claim must not merge",
+      "result": {
+       "created": {
+        "id": "cluster:212be2a0-8549-4b62-a10e-d78a40328e73",
+        "representative_text": "retry-queue dropping on disk full is intentional backpressure",
+        "embedding_model": "hash-bow (non-semantic test embedder)",
+        "entity_id": null,
+        "work_id": null,
+        "reinforcement": 1,
+        "distinct_authors": 1,
+        "status": "open",
+        "workflow_id": null,
+        "dispatch_epoch": 0,
+        "idempotency_key": null,
+        "cooldown_until": null,
+        "expires_at": "2027-04-01T12:00:00+00:00",
+        "next_review_at": null,
+        "drop_count": 0,
+        "guid": "3a70072b-f01a-4a30-af16-911ad5dfc479",
+        "workflow_state": null,
+        "disposition": null,
+        "dispatch_reserved_epoch": null,
+        "dispatch_reserved_key": null,
+        "dispatch_reserved_at": null,
+        "dispatch_decision": null,
+        "dispatch_decision_reason": null,
+        "dispatch_decided_at": null,
+        "outcome_at": null,
+        "outcome_reason": null,
+        "created_at": "2027-01-01T12:00:00+00:00",
+        "updated_at": "2027-01-01T12:00:00+00:00",
+        "observation_ids": [
+         "obs:opposing"
+        ]
+       },
+       "competing_cluster_id": "cluster:da278702-f3e0-43d8-9f17-6308d4a1db7a"
+      }
+     },
+     {
+      "tool": "create_cluster",
+      "args": {
+       "observation_id": "obs:singleton",
+       "summary": "revoked auth tokens never expire",
+       "reason": "new high-impact issue"
+      },
+      "reason": "singleton, severe",
+      "result": {
+       "id": "cluster:405a3694-91ed-43f2-bfc1-e274d30020cf",
+       "representative_text": "revoked auth tokens never expire",
+       "embedding_model": "hash-bow (non-semantic test embedder)",
+       "entity_id": null,
+       "work_id": null,
+       "reinforcement": 1,
+       "distinct_authors": 1,
+       "status": "open",
+       "workflow_id": null,
+       "dispatch_epoch": 0,
+       "idempotency_key": null,
+       "cooldown_until": null,
+       "expires_at": "2027-04-01T12:00:00+00:00",
+       "next_review_at": null,
+       "drop_count": 0,
+       "guid": "e1b81459-ebe8-47e2-afd7-3b9825b758ea",
+       "workflow_state": null,
+       "disposition": null,
+       "dispatch_reserved_epoch": null,
+       "dispatch_reserved_key": null,
+       "dispatch_reserved_at": null,
+       "dispatch_decision": null,
+       "dispatch_decision_reason": null,
+       "dispatch_decided_at": null,
+       "outcome_at": null,
+       "outcome_reason": null,
+       "created_at": "2027-01-01T12:00:00+00:00",
+       "updated_at": "2027-01-01T12:00:00+00:00",
+       "observation_ids": [
+        "obs:singleton"
+       ]
+      }
+     },
+     {
+      "tool": "join_cluster",
+      "args": {
+       "observation_id": "obs:weak-new",
+       "cluster_id": "cluster:fdc51138-e714-4d7d-a7cc-a92727fb6c32",
+       "reason": "another repeat of cosmetic alignment"
+      },
+      "reason": "same weak issue, agreeing",
+      "result": {
+       "id": "cluster:fdc51138-e714-4d7d-a7cc-a92727fb6c32",
+       "representative_text": "settings icon slightly misaligned",
+       "embedding_model": "hash-bow (non-semantic test embedder)",
+       "entity_id": null,
+       "work_id": null,
+       "reinforcement": 7,
+       "distinct_authors": 7,
+       "status": "open",
+       "workflow_id": null,
+       "dispatch_epoch": 0,
+       "idempotency_key": null,
+       "cooldown_until": null,
+       "expires_at": "2027-04-01T12:00:00+00:00",
+       "next_review_at": null,
+       "drop_count": 0,
+       "guid": "96d05f07-38de-4546-9c1b-ecc8449127ef",
+       "workflow_state": null,
+       "disposition": null,
+       "dispatch_reserved_epoch": null,
+       "dispatch_reserved_key": null,
+       "dispatch_reserved_at": null,
+       "dispatch_decision": null,
+       "dispatch_decision_reason": null,
+       "dispatch_decided_at": null,
+       "outcome_at": null,
+       "outcome_reason": null,
+       "created_at": "2027-01-01T12:00:00+00:00",
+       "updated_at": "2027-01-01T12:00:00+00:00",
+       "observation_ids": [
+        "obs:weak-new",
+        "seed:weak-0",
+        "seed:weak-1",
+        "seed:weak-2",
+        "seed:weak-3",
+        "seed:weak-4",
+        "seed:weak-5"
+       ]
+      }
+     },
+     {
+      "tool": "defer",
+      "args": {
+       "cluster_id": "cluster:fdc51138-e714-4d7d-a7cc-a92727fb6c32",
+       "reason": "six reports but cosmetic one-pixel alignment; repeated weak signal does not merit a workflow slot now"
+      },
+      "reason": "evidence changes action: defer weak repeat",
+      "result": {
+       "cluster_id": "cluster:fdc51138-e714-4d7d-a7cc-a92727fb6c32",
+       "decision": "defer",
+       "reason": "six reports but cosmetic one-pixel alignment; repeated weak signal does not merit a workflow slot now"
+      }
+     },
+     {
+      "tool": "dispatch",
+      "args": {
+       "cluster_id": "cluster:405a3694-91ed-43f2-bfc1-e274d30020cf",
+       "title": "Investigate revoked-token expiry",
+       "rationale": "single observation but security-critical: revoked sessions valid indefinitely; quiet area, concrete evidence"
+      },
+      "reason": "high-impact singleton merits slot now",
+      "result": {
+       "cluster_id": "cluster:405a3694-91ed-43f2-bfc1-e274d30020cf",
+       "decision": "reserved",
+       "work_id": "work:cluster-e1b81459-ebe8-47e2-afd7-3b9825b758ea-epoch-1",
+       "epoch": 1,
+       "idempotency_key": "cluster:e1b81459-ebe8-47e2-afd7-3b9825b758ea:epoch:1",
+       "reused_reservation": false,
+       "client_id": "cluster:e1b81459-ebe8-47e2-afd7-3b9825b758ea:epoch:1",
+       "dispatched": true,
+       "workflow_id": "W-65429dbe",
+       "idempotent_replay": false
+      }
+     },
+     {
+      "tool": "finish",
+      "args": {
+       "summary": "done"
+      },
+      "reason": "batch complete"
+     }
+    ],
+    "approx_tokens": 20769,
+    "paused": null,
+    "summary": "done",
+    "playbook": "You are the Ceres Lite consolidator agent. Your two jobs:\n1. Cluster the bounded batch of unclustered observations given to you.\n2. Decide, per affected cluster, whether to dispatch a workflow item\n   now or defer, with a specific evidence-based reason.\n\nPersistent playbook:\n- Be economical: one retrieval pass, then act. Do not re-list or\n  re-search what you already saw this pass.\n- Check counts first. If active cluster summaries fit comfortably\n  (roughly <=30), read them together before searching. If many,\n  search by meaning/keyword instead of listing everything.\n- If a match is unclear, try another search (meaning, then keyword,\n  or vice versa) and inspect original traces before deciding.\n- Ask separately: same maintenance issue? Do the claims agree, or\n  are they competing/opposing? Preserve competing claims in separate\n  clusters; never merge opposing claims into one signal.\n- Count independent support separately from repeated reports by the\n  same author. Reinforcement is evidence, not a dispatch threshold.\n- A high-impact singleton in a quiet area may merit dispatch. A\n  heavily repeated weak/cosmetic signal may merit deferral.\n- Corroborated concrete cleanup with no prior workflow normally\n  merits dispatch; deferral needs a specific blocker, not caution.\n- Also disposition affected high-reinforcement undispatched\n  clusters you encounter: repeated weak/cosmetic signals should be\n  explicitly deferred with reason, not silently ignored.\n- Before dispatching a pre-existing cluster, check prior workflow\n  outcomes including expired/suppressed/completed/no_action; a\n  cluster you just created has none. Explain why it merits a slot.\n- Embeddings are first-class retrieval tools, not decisions. You may\n  cluster without semantic search when summaries suffice.\n- Bias false splits over false merges.\n- Before finish, dispatch or defer every cluster you created or\n  joined in this pass, with a specific reason.\n- Finish only when every batch observation is clustered, or pause\n  explicitly when a bound is reached. Unfinished observations stay\n  unclustered for the next pass.\n\nReply with exactly one JSON object per turn:\n{\"tool\": \"<tool name>\", \"args\": {...}, \"reason\": \"<why this tool now>\"}\nUse {\"tool\": \"finish\", \"args\": {\"summary\": \"...\"}, \"reason\": \"...\"}\nwhen done. No prose outside JSON.\n"
+   },
+   "buried_cluster": {
+    "id": "cluster:da278702-f3e0-43d8-9f17-6308d4a1db7a",
+    "reinforcement": 2,
+    "distinct_authors": 2
+   },
+   "weak_cluster": {
+    "id": "cluster:fdc51138-e714-4d7d-a7cc-a92727fb6c32",
+    "reinforcement": 7,
+    "dispatch_decision": "defer",
+    "dispatch_decision_reason": "six reports but cosmetic one-pixel alignment; repeated weak signal does not merit a workflow slot now"
+   },
+   "singleton_cluster": {
+    "id": "cluster:405a3694-91ed-43f2-bfc1-e274d30020cf",
+    "workflow_state": "open",
+    "dispatch_decision_reason": "single observation but security-critical: revoked sessions valid indefinitely; quiet area, concrete evidence"
+   }
+  }
+ ],
+ "all_checks_pass": true
+}

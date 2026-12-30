@@ -68,7 +68,7 @@ opposed — it is simply outside the current mission.
   `constellation-lab/RESULTS.md`, including the extended model comparison.
 - **`poc/`** — working proof of concept: SQLite graph, structured flag
   sync (golden path), generic observation DB, mining sweep with a
-  pluggable judge (local local model tested), derived work items with
+  pluggable judge (local LocalModel tested), derived work items with
   structured preconditions, before/after graph UI. See `poc/README.md`.
   This is **full Ceres**, the exploratory reference implementation:
   general graph, six core edge types plus descriptive edges,

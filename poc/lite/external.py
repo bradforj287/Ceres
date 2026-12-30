@@ -2,7 +2,7 @@
 """Ceres Lite on the raytracer external trial.
 
 Two modes:
-  fresh   -- new local model explorers, same territories/probes as full Ceres
+  fresh   -- new LocalModel explorers, same territories/probes as full Ceres
   replay  -- reuse explorer batches from a full-Ceres report JSON, so
              consolidation economics/precision compare on identical
              discovery input (explorer calls excluded from Lite totals)

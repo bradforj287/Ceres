@@ -30,7 +30,7 @@ Observation-writing agents must not read the observation or cluster database. Th
 
 **Clusters** are thin formal objects representing one accumulating maintenance signal. A cluster has a GUID, representative text, member observations, reinforcement count, TTL/expiry, status, workflow ID, and dispatch epoch.
 
-**Consolidator** is a serialized agent pass. It clusters unclustered observations, updates reinforcement and decay, decides what is worth dispatching, and creates workflow items. At most one open workflow per cluster.
+**Consolidator** is a fully agentic serialized pass: a strong model with a persistent playbook, bounded batch, and comprehensive tools (summaries, meaning/keyword search, trace inspection, prior outcomes, join/create/preserve-competing, dispatch/defer) chooses its own retrieval and dispatch strategy. Code enforces atomicity, cooldowns, and one open workflow per cluster; epoch/key are reserved on the cluster before the remote workflow call and reused after crash.
 
 **Workflow system** already exists. Creating a workflow item spawns agents to investigate thoroughly whether something truly needs to happen. Ceres only needs workflow identity and state:
 
@@ -80,3 +80,5 @@ cheap observations
 ```
 
 That is the whole system.
+
+Structured workflows may attach an optional composite external link `external_namespace`+`external_link_id` (idempotent insert, queryable by namespace/chain, cluster of one until reinforced) — a simple layer on top, not load-bearing for arbitrary observations.

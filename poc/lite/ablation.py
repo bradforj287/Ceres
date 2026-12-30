@@ -68,8 +68,8 @@ def run_single_agent(replay, judge_name, label):
                 by_entity[eid].append({"agent": agent, "text": text})
     ask = None
     if judge_name == "local":
-        from _common import llm_ask
-        ask = llm_ask
+        from _common import local_ask
+        ask = local_ask
     calls = 0
     proposals = []
     for eid, obs in sorted(by_entity.items()):

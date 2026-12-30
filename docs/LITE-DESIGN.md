@@ -669,3 +669,34 @@ Ceres Lite is the environment in which many agent brains leave traces and coordi
 Agents notice maintenance issues and write them down cheaply. The consolidator clusters those traces, reinforces repeated signals, decays stale ones, and dispatches one workflow when the consolidator judges a cluster worth investigating. The workflow system does the deep investigation and decides whether to fix, monitor, or drop the work.
 
 That is the stigmergic core.
+
+## Fully agentic consolidator (primary path)
+
+The consolidator is not a fixed pipeline with a judge inside. It is a
+strong agent with a persistent playbook, a bounded batch of
+unclustered observations, and comprehensive tools: counts, cluster
+summaries, meaning/keyword search, original-trace inspection, prior
+workflow outcomes including expired/suppressed history, join/create
+cluster, preserve competing claims, update summary, and dispatch or
+defer with a specific evidence-based reason. The agent chooses the
+next tool, inspects the result, and revises its approach. Retrieval
+sequences in this document are examples, not architecture.
+
+Bounds are explicit: maximum unclustered observations per pass plus
+model/tool/token budgets. Unfinished observations remain unclustered
+in storage for the next pass; completed decisions persist and are
+never reprocessed.
+
+Dispatch retries are cluster-owned. Epoch and idempotency key are
+reserved atomically on the cluster before the remote workflow call
+and reused after crash or restart. Two work rows for one cluster
+cannot create two workflows. A legitimate later epoch requires
+cooldown elapsed plus post-outcome evidence.
+
+## Linked observations (structured-workflow layer)
+
+Optional composite external link (`external_namespace` + `external_link_id`, both optional) on observations: composite-unique, idempotent
+insert returning the existing row, queryable by linked ID, cluster of one
+by definition until independent unlinked traces reinforce it. For
+structured flows such as knob removal. Not load-bearing for arbitrary
+observations.

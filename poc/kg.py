@@ -40,7 +40,7 @@ from datetime import datetime, timedelta, timezone
 
 DEFAULT_MODEL = "BAAI/bge-m3"  # chosen 2026-12-24: 8192-token window covers 500-word cap
 
-# Design decision (Dec 24, 2026): 500-word cap on ALL free-form text that
+# the maintainer's decision (Dec 24, 2026): 500-word cap on ALL free-form text that
 # gets embedded — observation text, entity name+description, work-item
 # title+description. ~500 words ≈ 670 tokens, so the embedding model must
 # natively cover that window (no silent truncation, ever: reject at write).
@@ -135,11 +135,11 @@ def blob_to_vec(b: bytes):
 PROMPT_VERSION = "2026-12-29-arbitrary-first-v4"
 
 JUDGE_PROMPT = """You are the dedup judge for a knowledge graph. Two {kind} records follow.
-Scope matters: if one record covers a subset, a different condition, a different environment, or only part of the other's claim, they are "related", NOT "duplicate", even if the wording is close. Different numeric values, thresholds, or identifiers are different facts unless the records clearly describe the same defect with a derived-detail disagreement. When unsure between duplicate and related, choose related: a false split is cheaper than a false merge.
 Classify their relationship. Definitions:
 - duplicate: they assert the same fact / call for the same change, same target, same conditions, just worded differently.
 - contradicts: they are about the same target but assert incompatible facts or opposite recommendations (e.g. remove X vs keep X).
 - related: same topic/target area but different facts; neither duplicates nor contradicts.
+Scope matters: if one record covers a subset, a different condition, a different environment, or only part of the other's claim, they are "related", NOT "duplicate", even if the wording is close. Different numeric values, thresholds, or identifiers are different facts unless the records clearly describe the same defect with a derived-detail disagreement. When unsure between duplicate and related, choose related: a false split is cheaper than a false merge.
 For contradicts, also set blocks_work: true only if resolving the disagreement could change what maintenance action should be taken (opposite recommendations, or one record negates the other's reason to act). Set blocks_work false when both records identify the same defect/remedy and disagree only on a derived detail, magnitude, or consequence; record the dispute without freezing the shared remedy.
 Records may carry [observed DATE] prefixes. A later state change (migrated, removed, reintroduced, zero readers) superseding an earlier state description is "related", NOT "contradicts": the world changed. Opposite recommendations (remove X vs keep X / do not remove X) are ALWAYS "contradicts", whatever the dates.
 - unrelated: different topics.
@@ -347,52 +347,76 @@ def validate_claims(parent_text: str, claims: list[str]) -> list[str] | None:
 
 
 class LocalModelJudge:
-    """Judge backed by any OpenAI-compatible chat endpoint: a local
-    model served by Ollama / llama.cpp / vLLM, or a cheap remote
-    model behind the same API shape.
+    """Local agent LocalModel 1.5 on the mini, via its loopback OpenAI-style API.
 
-    Configure with environment variables:
-      CERES_LLM_BASE_URL  default http://127.0.0.1:11434/v1 (Ollama)
-      CERES_LLM_MODEL     default llama3.1
-      CERES_LLM_API_KEY   optional bearer token for remote endpoints
-    The server is yours to run; this class only checks reachability.
+    Starts muse-inference once for the whole sweep (ask-local would restart
+    it per call), judges all pairs, then shuts it down if we started it —
+    the server wires ~19 GB, so it must not be left running.
     """
 
-    name = "local-model"
+    name = "local-1.5 (local)"
+    BASE = "http://127.0.0.1:8000/v1"
 
-    def __init__(self, base_url=None, model=None):
-        self.base = (base_url or os.environ.get(
-            "CERES_LLM_BASE_URL", "http://127.0.0.1:11434/v1")).rstrip("/")
-        self.model = model or os.environ.get("CERES_LLM_MODEL", "llama3.1")
+    def __init__(self, effort: str = "low"):
+        self.effort = effort
+        self.proc = None
         self.parse_failures = 0
         self.calls = 0
 
-    def start(self):
+    def _up(self) -> bool:
         try:
-            urllib.request.urlopen(self.base + "/models", timeout=5)
-        except Exception as e:
+            urllib.request.urlopen(self.BASE + "/models", timeout=2)
+            return True
+        except Exception:
+            return False
+
+    def start(self):
+        if self._up():
+            return
+        local_dir = os.path.expanduser("~/local-test")
+        exe = os.path.join(local_dir, ".venv/bin/muse-inference")
+        if not os.path.exists(exe):
             raise ModelUnavailable(
-                f"LLM endpoint {self.base} unreachable ({e}). Start a "
-                "local model server (e.g. `ollama serve`) or set "
-                "CERES_LLM_BASE_URL / CERES_LLM_MODEL, or use "
-                "--judge stub for plumbing-only runs.",
-                retryable=True) from e
+                f"muse-inference not found at {exe}")
+        log = open("/tmp/kg-local-serve.log", "ab")
+        self.proc = subprocess.Popen(
+            [exe, "serve"], cwd=local_dir, stdout=log, stderr=log,
+            start_new_session=True)
+        for _ in range(120):
+            if self._up():
+                return
+            if self.proc.poll() is not None:
+                raise ModelUnavailable(
+                    "muse-inference exited early; "
+                    "see /tmp/kg-local-serve.log")
+            time.sleep(1)
+        raise ModelUnavailable(
+            "local server did not come up within 120s")
 
     def close(self):
-        pass
+        if self.proc is not None:
+            import signal
+
+            try:
+                os.killpg(self.proc.pid, signal.SIGTERM)
+                self.proc.wait(timeout=20)
+            except Exception:
+                try:
+                    os.killpg(self.proc.pid, signal.SIGKILL)
+                except Exception:
+                    pass
+            self.proc = None
 
     def _ask(self, prompt: str, max_tokens: int = 400) -> str:
         body = json.dumps({
-            "model": self.model,
+            "model": "local_1_5",
             "messages": [{"role": "user", "content": prompt}],
+            "reasoning_effort": self.effort,
             "max_tokens": max_tokens,
         }).encode()
-        headers = {"Content-Type": "application/json"}
-        key = os.environ.get("CERES_LLM_API_KEY")
-        if key:
-            headers["Authorization"] = f"Bearer {key}"
         req = urllib.request.Request(
-            self.base + "/chat/completions", data=body, headers=headers)
+            self.BASE + "/chat/completions", data=body,
+            headers={"Content-Type": "application/json"})
         try:
             with urllib.request.urlopen(req, timeout=300) as r:
                 d = json.load(r)
@@ -454,7 +478,7 @@ class LocalModelJudge:
 
 class StubJudge:
     """Deterministic lexical stub with the real interface. Fallback only —
-    used if the local model is unavailable; results with it prove plumbing, not
+    used if LocalModel is unavailable; results with it prove plumbing, not
     judge quality."""
 
     name = "stub (lexical, fallback)"
@@ -1555,7 +1579,7 @@ class KG:
             else:
                 # Historical/audit search returns observations as
                 # written: split parents, not their atomic children
-                # (children crowd the parent out of top-k; local model
+                # (children crowd the parent out of top-k; LocalModel
                 # 2026-12-29 day-30). Claim-level history stays in
                 # the DB / family views.
                 sql += " WHERE parent_id IS NULL"
@@ -1911,7 +1935,7 @@ def _entity_alias_plausible(a, b) -> bool:
 
 class Sweep:
     # floor: shortlist similarity threshold, embedder-calibrated.
-    # 0.6 for semantic embedders, calibrated on the local model+BGE-M3
+    # 0.6 for semantic embedders, calibrated on the LocalModel+BGE-M3
     # 2026-12-29 longitudinal run: every duplicate verdict had
     # sim >= 0.726 and every contradicts >= 0.617, while pairs below
     # 0.6 were 11/18 unrelated and 7/18 related (related edges are
@@ -2006,7 +2030,7 @@ class Sweep:
         if cached and cached["verdict"] == "parse_failure":
             # Bounded retry: a pair the judge persistently cannot
             # answer must not burn a call every sweep forever
-            # (local model 90-day run: 1 call/sweep at day 88/90).
+            # (LocalModel 90-day run: 1 call/sweep at day 88/90).
             # Retry up to 2 attempts, then cool down 30 days.
             last = (cached["last_attempt"] or "")[:10]
             age = ((datetime.fromisoformat(self.today).date()
@@ -2446,7 +2470,7 @@ class Sweep:
         # unlinked ones: a claim linked to the reader service but
         # naming the field verbatim must also link to the field, or
         # derivation never sees the reader claim and field-removal
-        # work goes ready while still read (local model full sim
+        # work goes ready while still read (LocalModel full sim
         # 2026-12-29: legacy_user_id ready, billing still reading).
         # Only distinctive identifiers (underscore/hyphen) qualify
         # for this widening; generic names stay unlinked-lane only.
@@ -2575,7 +2599,7 @@ class Sweep:
         pairs, neighbors = self.shortlist_pairs(rows, self.floor)
         # Sibling claims split from one bundled observation are
         # coherent by construction (one author, one source): never
-        # judge them against each other. local model 2026-12-29: the
+        # judge them against each other. LocalModel 2026-12-29: the
         # day-60 bundle's "deprecated again" child was judged to
         # contradict its own "reintroduced" sibling, and the
         # resulting contradiction precondition blocked the fresh
@@ -2621,7 +2645,7 @@ class Sweep:
                 # A keep/do-not-remove recommendation is never a
                 # duplicate of a factual claim, however similar the
                 # wording: merging it away silently deletes the
-                # normative position (local model 2026-12-29: day-12
+                # normative position (LocalModel 2026-12-29: day-12
                 # "Do not remove..., billing audit still reads it"
                 # merged into the factual billing-reads claim).
                 verdict = "related"
@@ -2680,7 +2704,7 @@ class Sweep:
     def _temporal_supersession(self, a, b) -> bool:
         """A later state-change claim superseding an earlier state
         description is temporal progression, not contradiction
-        (local model 90-day run: "billing still reads" vs "billing
+        (LocalModel 90-day run: "billing still reads" vs "billing
         migrated" judged contradicts and blocked cleanup forever).
         Normative claims (keep/do-not-remove) are never superseded
         this way; those need explicit resolution."""
@@ -2978,7 +3002,7 @@ class Sweep:
                 # "deprecated" and "billing still reads it" are
                 # siblings/neighbors, not one observation). Scan all
                 # active claims about the field, not just this one
-                # (local model full sim 2026-12-29).
+                # (LocalModel full sim 2026-12-29).
                 reader_markers = ("still read", "still reads",
                                   "remaining reader", "only reader",
                                   "pending migration", "still keys",
@@ -3086,7 +3110,7 @@ class Sweep:
                     self.log("work_blocked_contradiction", blocked[-1])
             # Textual normative dispute: an active keep/do-not-remove
             # claim about the target blocks removal work even when
-            # the judge missed the contradicts edge (local model attempt
+            # the judge missed the contradicts edge (LocalModel attempt
             # 2: temporal prompt guidance suppressed remove-vs-keep).
             if w["entity_id"] and (w["type"] or "").endswith("removal"):
                 for o in self.kg.db.execute(

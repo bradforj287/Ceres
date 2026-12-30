@@ -22,7 +22,7 @@ sys.path.insert(0, POC)
 sys.path.insert(0, os.path.join(POC, "scripts"))
 import kg as kgmod  # noqa: E402
 import lite  # noqa: E402
-from _common import extract_json, llm_ask, read_codebase_files  # noqa: E402
+from _common import extract_json, local_ask, read_codebase_files  # noqa: E402
 from longitudinal_sim import CountingEmbedder, CountingJudge  # noqa: E402
 
 TERRITORIES = {
@@ -74,7 +74,7 @@ def main(argv=None):
 
     def ask(prompt, max_tokens=1800, role="explorer"):
         calls[role] += 1
-        return llm_ask(prompt, max_tokens=max_tokens)
+        return local_ask(prompt, max_tokens=max_tokens)
 
     server = None
     if args.judge == "local":
@@ -97,7 +97,7 @@ Files assigned to you:
 {read_codebase_files(args.codebase, files)}
 
 Reply with ONLY a JSON array, max 6 items, each:
-{{"entity_id": "kind:name e.g. field:orders.legacy_status_code, service:billing-service, knob:FLAG-2001 (flags MUST use knob:FLAG-xxxx), module:services.legacy_export",
+{{"entity_id": "kind:name e.g. field:orders.legacy_status_code, service:billing-service, knob:JK-2001 (flags MUST use knob:JK-xxxx), module:services.legacy_export",
  "entity_kind": "field|service|knob|module|table",
  "entity_name": "short name",
  "entity_description": "one sentence",

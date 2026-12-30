@@ -10,7 +10,7 @@ judges dispatch, and creates workflow items in the dummy workflow
 system.  Output is a JSON report for qualitative vetting of
 observations, clusters, and dispatch decisions -- not only metrics.
 
-Run on the local machine (local model local):
+Run on the Mac mini (LocalModel local):
   constellation-lab/.venv/bin/python poc/lite/realistic_trial.py \
     --repo ~/bridge-watch/bridge --out /tmp/lite-realistic \
     --judge local --model BAAI/bge-m3 --explorers 4 --seed 7
@@ -101,6 +101,8 @@ def main(argv=None):
     ap.add_argument("--model", default="BAAI/bge-m3")
     ap.add_argument("--explorers", type=int, default=4)
     ap.add_argument("--seed", type=int, default=7)
+    ap.add_argument("--path", default="agentic",
+                    choices=["agentic", "pipeline"])
     args = ap.parse_args(argv)
     os.makedirs(args.out, exist_ok=True)
     rng = random.Random(args.seed)
@@ -111,8 +113,8 @@ def main(argv=None):
     judge = kgmod.get_judge(args.judge)
     ask = None
     if args.judge == "local":
-        from _common import llm_ask
-        ask = llm_ask
+        from _common import local_ask
+        ask = local_ask
     if args.judge == "local":
         judge.start()  # starts local model server for explorers too
     explorer_log = []
@@ -143,31 +145,55 @@ def main(argv=None):
     def proposal_ask(prompt, max_tokens=900):
         return ask(prompt, max_tokens=max_tokens)
 
-    summary = lite.Consolidator(
-        kg, judge, today="2026-12-29",
-        ask=proposal_ask if ask else None).run()
     workflow = DummyWorkflowSystem()
     dispatches = []
-    for w in kg.db.execute(
-            "SELECT id,title,status,entity_id FROM work_items "
-            "WHERE status='ready' ORDER BY id").fetchall():
-        d = dispatch_cluster(
-            kg, w["id"], workflow,
-            rationale="consolidator judgment: concrete fresh signal "
-                      "from independent traces; worth investigation")
-        outcome = workflow.investigate(d["workflow_id"])
-        applied = apply_outcome(kg, w["id"], outcome)
-        dispatches.append({"work_id": w["id"], "title": w["title"],
-                           "entity_id": w["entity_id"],
-                           "workflow_id": d["workflow_id"],
-                           "client_id": d["client_id"],
-                           "outcome": outcome, "applied": applied})
+    if args.path == "agentic" and ask:
+        from lite.agentic import AgenticConsolidator
+        result = AgenticConsolidator(
+            kg, lambda p: ask(p, max_tokens=700),
+            workflow_system=workflow,
+            max_unclustered=max(20, len(kg.list_observations(limit=500))),
+            max_tool_calls=120, max_model_calls=120).run()
+        summary = {"judge_calls": 0, "splitter_calls": 0,
+                   "proposal_calls": result["model_calls"],
+                   "model_calls": result["model_calls"],
+                   "model_status": "agentic",
+                   "tool_calls": [c["tool"] for c in result["tool_calls"]],
+                   "transcript": result["transcript"]}
+        for c in kg.list_clusters(limit=200):
+            if c["workflow_id"]:
+                outcome = workflow.investigate(c["workflow_id"])
+                applied = apply_outcome(kg, c["work_id"], outcome)
+                dispatches.append({
+                    "cluster_id": c["id"], "title": c["representative_text"],
+                    "workflow_id": c["workflow_id"],
+                    "client_id": c["idempotency_key"],
+                    "rationale": c["dispatch_decision_reason"],
+                    "outcome": outcome, "applied": applied})
+    else:
+        summary = lite.Consolidator(
+            kg, judge, today="2026-12-29",
+            ask=proposal_ask if ask else None).run()
+        for w in kg.db.execute(
+                "SELECT id,title,status,entity_id FROM work_items "
+                "WHERE status='ready' ORDER BY id").fetchall():
+            d = dispatch_cluster(
+                kg, w["id"], workflow,
+                rationale="pipeline baseline dispatch")
+            outcome = workflow.investigate(d["workflow_id"])
+            applied = apply_outcome(kg, w["id"], outcome)
+            dispatches.append({"work_id": w["id"], "title": w["title"],
+                               "entity_id": w["entity_id"],
+                               "workflow_id": d["workflow_id"],
+                               "client_id": d["client_id"],
+                               "outcome": outcome, "applied": applied})
     report = {
         "repo": args.repo, "seed": args.seed, "judge": args.judge,
         "explorers": explorer_log,
-        "consolidation": {k: summary[k] for k in (
+        "path": args.path,
+        "consolidation": {k: summary.get(k) for k in (
             "judge_calls", "splitter_calls", "proposal_calls",
-            "model_calls", "model_status")},
+            "model_calls", "model_status", "tool_calls")},
         "clusters": [{k: c[k] for k in (
             "id", "guid", "status", "workflow_state", "disposition",
             "reinforcement", "distinct_authors",

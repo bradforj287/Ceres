@@ -83,12 +83,27 @@ class DummyWorkflowSystem:
 
 
 def dispatch_cluster(kg, work_id, workflow_system, rationale=None,
-                     at=None):
-    """Consolidator dispatch: payload -> create workflow item ->
-    record association.  At most one open workflow per cluster;
-    retries are idempotent via client_id."""
+                     at=None, after_remote_create=None):
+    """Cluster-owned dispatch: reserve epoch/key atomically on the
+    cluster BEFORE the remote call, reuse after crash/restart, then
+    create the workflow item idempotently and record association.
+    Two work rows for one cluster cannot create two workflows."""
+    row = kg.db.execute(
+        "SELECT cluster_id,title FROM work_items WHERE id=?",
+        (work_id,)).fetchone()
+    if row is None:
+        return {"dispatched": False, "error": "no such work item"}
+    if row["cluster_id"]:
+        from lite.agentic import ConsolidatorTools
+        tools = ConsolidatorTools(kg, workflow_system)
+        return tools.dispatch(
+            row["cluster_id"], row["title"],
+            rationale or "consolidator dispatch judgment",
+            after_remote_create=after_remote_create)
     payload = kg.dispatch_payload(work_id)
     created = workflow_system.create_workflow_item(payload)
+    if after_remote_create is not None:
+        after_remote_create(created)
     ok = kg.dispatch_work(work_id, created["workflow_id"], at=at,
                           rationale=rationale)
     return {"dispatched": ok, **created, "payload": payload}

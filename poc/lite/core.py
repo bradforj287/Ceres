@@ -70,7 +70,9 @@ CREATE TABLE IF NOT EXISTS observations(
   disputed_with_json TEXT DEFAULT '[]', cluster_id TEXT,
   repository TEXT, file_path TEXT, directory_path TEXT,
   line_range TEXT, symbol TEXT, revision TEXT, task_context TEXT,
-  location_kind TEXT);
+  location_kind TEXT, linked_id TEXT,
+  external_namespace TEXT, external_link_id TEXT,
+  UNIQUE(external_namespace, external_link_id));
 CREATE TABLE IF NOT EXISTS work_items(
   id TEXT PRIMARY KEY, type TEXT, title TEXT, description TEXT DEFAULT '',
   status TEXT, claimer TEXT, preconditions TEXT, entity_id TEXT,
@@ -100,6 +102,10 @@ CREATE TABLE IF NOT EXISTS clusters(
   cooldown_until TEXT, expires_at TEXT, next_review_at TEXT,
   drop_count INTEGER DEFAULT 0, guid TEXT,
   workflow_state TEXT, disposition TEXT,
+  dispatch_reserved_epoch INTEGER, dispatch_reserved_key TEXT,
+  dispatch_reserved_at TEXT, dispatch_decision TEXT,
+  dispatch_decision_reason TEXT, dispatch_decided_at TEXT,
+  outcome_at TEXT,
   outcome_reason TEXT, created_at TEXT, updated_at TEXT);
 CREATE TABLE IF NOT EXISTS judge_cache(
   pair_hash TEXT PRIMARY KEY, kind TEXT, a_id TEXT, b_id TEXT,
@@ -226,16 +232,48 @@ class LiteKG:
         if "cluster_id" not in ocols:
             self.db.execute(
                 "ALTER TABLE observations ADD COLUMN cluster_id TEXT")
+        if "linked_id" not in ocols:
+            self.db.execute(
+                "ALTER TABLE observations ADD COLUMN linked_id TEXT")
+        # Optional unique linked identifier (the maintainer, 2026-12-29):
+        # structured workflows (e.g. knob removal) generate linked
+        # observations and manage them by linked_id.  Unique-enforced;
+        # NULLs (arbitrary observations) never collide.  Simple layer
+        # on top, not load-bearing for arbitrary observations.
+        for _col in ("external_namespace", "external_link_id"):
+            if _col not in ocols:
+                self.db.execute(
+                    f"ALTER TABLE observations ADD COLUMN {_col} TEXT")
+        # Composite unique (external_namespace, external_link_id),
+        # both optional (NULLs never collide).  Backfill from the
+        # earlier single linked_id form 'namespace:key'.
+        self.db.execute(
+            "UPDATE observations SET "
+            "external_namespace=substr(linked_id,1,instr(linked_id,':')-1),"
+            "external_link_id=substr(linked_id,instr(linked_id,':')+1) "
+            "WHERE linked_id IS NOT NULL AND external_namespace IS NULL "
+            "AND instr(linked_id,':')>0")
+        self.db.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS "
+            "idx_observations_external_link ON observations"
+            "(external_namespace, external_link_id)")
         ccols = {r[1] for r in self.db.execute(
             "PRAGMA table_info(clusters)")}
         for col in ("next_review_at", "outcome_reason"):
             if col not in ccols:
                 self.db.execute(
                     f"ALTER TABLE clusters ADD COLUMN {col} TEXT")
-        for col in ("guid", "workflow_state", "disposition"):
+        for col in ("guid", "workflow_state", "disposition",
+                    "dispatch_reserved_key", "dispatch_reserved_at",
+                    "dispatch_decision", "dispatch_decision_reason",
+                    "dispatch_decided_at", "outcome_at"):
             if col not in ccols:
                 self.db.execute(
                     f"ALTER TABLE clusters ADD COLUMN {col} TEXT")
+        if "dispatch_reserved_epoch" not in ccols:
+            self.db.execute(
+                "ALTER TABLE clusters ADD COLUMN "
+                "dispatch_reserved_epoch INTEGER")
         if "drop_count" not in ccols:
             self.db.execute(
                 "ALTER TABLE clusters ADD COLUMN drop_count "
@@ -421,8 +459,37 @@ class LiteKG:
                 # the consolidator, workflow investigator agents, and
                 # humans/observability tooling may read Ceres data.
 
-                provenance=None, about=(), created_at=None, location=None):
+                provenance=None, about=(), created_at=None, location=None,
+                linked_id=None, external_namespace=None,
+                external_link_id=None):
         kgmod.check_word_cap(text, f"observation {id}")
+        # Composite external link: both optional, both-or-neither.
+        # linked_id='namespace:key' accepted as shorthand.
+        if linked_id and not external_namespace:
+            if ":" in linked_id:
+                external_namespace, external_link_id = \
+                    linked_id.split(":", 1)
+            else:
+                raise ValueError(
+                    "linked_id must be 'namespace:key'; use "
+                    "external_namespace + external_link_id")
+        if bool(external_namespace) != bool(external_link_id):
+            raise ValueError(
+                "external_namespace and external_link_id are "
+                "both-or-neither")
+        if external_namespace:
+            linked_id = f"{external_namespace}:{external_link_id}"
+            prior = self.observation_by_external_link(
+                external_namespace, external_link_id)
+            if prior:
+                # Idempotent insert: structured workflow re-runs
+                # return the existing observation, never a second.
+                return {"id": prior["id"], "linked_id": linked_id,
+                        "external_namespace": external_namespace,
+                        "external_link_id": external_link_id,
+                        "cluster_id": prior.get("cluster_id"),
+                        "hint": None, "idempotent_replay": True,
+                        "already_inserted": True}
         existing = self.db.execute(
             "SELECT text,author FROM observations WHERE id=?",
             (id,)).fetchone()
@@ -454,8 +521,9 @@ class LiteKG:
             "entity_id,secondary_entity_ids_json,embedding,embedding_model,"
             "canonical_id,status,created_at,valid_from,disputed_with_json,"
             "repository,file_path,directory_path,line_range,symbol,revision,"
-            "task_context,location_kind) "
-            "VALUES(?,?,?,?,?,?,?,?,?,NULL,'active',?,?,'[]',?,?,?,?,?,?,?,?)",
+            "task_context,location_kind,linked_id,external_namespace,"
+            "external_link_id) "
+            "VALUES(?,?,?,?,?,?,?,?,?,NULL,'active',?,?,'[]',?,?,?,?,?,?,?,?,?,?,?)",
             (id, text, author, author_kind, json.dumps(provenance or {}),
              about[0] if about else None, json.dumps(list(about[1:])),
              kgmod.vec_to_blob(emb_vec), self.embedder.name, ts, ts,
@@ -466,15 +534,22 @@ class LiteKG:
                  else None),
              _loc.get("line_range"), _loc.get("symbol"),
              _loc.get("revision"), _loc.get("task_context"),
-             _loc.get("kind")))
+             _loc.get("kind"), linked_id, external_namespace,
+             external_link_id))
         self._event(author, "observation", id, "created",
                     {"entity_id": about[0] if about else None,
-                     "secondary_entity_ids": list(about[1:])})
+                     "secondary_entity_ids": list(about[1:]),
+                     "linked_id": linked_id,
+                     "external_namespace": external_namespace,
+                     "external_link_id": external_link_id})
         # Write-path exact dedup: provenance is recorded, but an exact
         # normalized claim about the same entity never becomes a second
         # active claim.  Paraphrases remain for consolidation.
         exact = None
-        canon = {self.canonical_entity_id(x) for x in about}
+        if linked_id:
+            canon = set()  # linked obs is its own cluster of one
+        else:
+            canon = {self.canonical_entity_id(x) for x in about}
         for r in self.db.execute(
                 "SELECT * FROM observations WHERE id!=? AND status IN "
                 "('active','split') ORDER BY created_at,id", (id,)):
@@ -483,7 +558,8 @@ class LiteKG:
                           r["secondary_entity_ids_json"], []) if x}
             if canon and linked and not (canon & linked):
                 continue
-            if _norm_text(r["text"]) == _norm_text(text) and \
+            if not linked_id and \
+                    _norm_text(r["text"]) == _norm_text(text) and \
                     _is_normative(r["text"]) == _is_normative(text):
                 exact = r["id"]
                 break
@@ -496,6 +572,17 @@ class LiteKG:
                         {"canonical_id": exact})
             hint = None  # independence: writer learns nothing about others
         self.db.commit()
+        if linked_id:
+            # Cluster of one by definition, until independent
+            # unlinked observations reinforce the same issue and
+            # the consolidator joins them to this cluster.
+            self.ensure_clusters(only_observation_ids=[id])
+            row = self.get_observation(id)
+            return {"id": id, "linked_id": linked_id,
+                    "external_namespace": external_namespace,
+                    "external_link_id": external_link_id,
+                    "cluster_id": row.get("cluster_id"),
+                    "hint": None, "already_inserted": False}
         return {"id": id, "hint": None}  # no feedback to writer, by design
 
     def observation_family(self, oid):
@@ -1031,16 +1118,24 @@ class LiteKG:
             self.claim_work(work_id, external_workflow_id, at=at)
         except ValueError:
             return False
-        epoch = int(row["dispatch_epoch"] or 0) + 1
         guid = None
+        reserved_epoch = reserved_key = None
         if row["cluster_id"]:
-            c = self.db.execute("SELECT guid FROM clusters WHERE id=?",
-                                (row["cluster_id"],)).fetchone()
-            guid = c[0] if c else None
-        # client_id = cluster GUID + epoch: retrying workflow
-        # creation for the same epoch returns the existing workflow.
-        idem = f"cluster:{guid or row['cluster_id'] or work_id}" \
-               f":epoch:{epoch}"
+            c = self.db.execute(
+                "SELECT guid,dispatch_reserved_epoch,"
+                "dispatch_reserved_key FROM clusters WHERE id=?",
+                (row["cluster_id"],)).fetchone()
+            if c:
+                guid = c[0]
+                reserved_epoch, reserved_key = c[1], c[2]
+        # Cluster-owned reservation wins: epoch/key were reserved
+        # atomically before the remote call and must be adopted
+        # verbatim, never re-incremented on retry/recording.
+        epoch = int(reserved_epoch) if reserved_epoch else \
+            int(row["dispatch_epoch"] or 0) + 1
+        idem = reserved_key or \
+            f"cluster:{guid or row['cluster_id'] or work_id}" \
+            f":epoch:{epoch}"
         reinforcement = sum(
             x["reinforcement"] for x in
             self.signal_strength(row["entity_id"])) \
@@ -1115,9 +1210,9 @@ class LiteKG:
                 self.db.execute(
                     "UPDATE clusters SET status='dispatched',"
                     "workflow_state='not_yet',"
-                    "next_review_at=?,outcome_reason=?,updated_at=? "
-                    "WHERE id=?",
-                    (next_review_at, reason, at, row["cluster_id"]))
+                    "next_review_at=?,outcome_reason=?,outcome_at=?,"
+                    "updated_at=? WHERE id=?",
+                    (next_review_at, reason, at, at, row["cluster_id"]))
             self.db.commit()
             return {"work_id": work_id, "status": row["status"],
                     "dispatch_state": "not_yet",
@@ -1133,8 +1228,8 @@ class LiteKG:
                 self.db.execute(
                     "UPDATE clusters SET status='completed',"
                     "workflow_state='completed',disposition='done',"
-                    "outcome_reason=?,updated_at=? WHERE id=?",
-                    (reason, at, row["cluster_id"]))
+                    "outcome_reason=?,outcome_at=?,updated_at=? WHERE id=?",
+                    (reason, at, at, row["cluster_id"]))
             self.db.commit()
             self.set_work_status(work_id, "done", claimer=actor)
             return {"work_id": work_id, "status": "done",
@@ -1168,10 +1263,10 @@ class LiteKG:
             self.db.execute(
                 "UPDATE clusters SET status='dropped',"
                 "workflow_state='completed',disposition='no_action',"
-                "outcome_reason=?,drop_count=?,"
+                "outcome_reason=?,outcome_at=?,drop_count=?,"
                 "cooldown_until=(SELECT cooldown_until FROM work_items "
                 "WHERE id=?),updated_at=? WHERE id=?",
-                (reason, drop_count, work_id, at, row["cluster_id"]))
+                (reason, at, drop_count, work_id, at, row["cluster_id"]))
         self.db.commit()
         obs_id = f"rejection:{work_id}"
         if self.db.execute("SELECT 1 FROM observations WHERE id=?",
@@ -1266,7 +1361,7 @@ class LiteKG:
                              "bm25_rank": None})
         return sorted(hits, key=lambda h: -h["score"])[:k]
 
-    def ensure_clusters(self, ttl_days=None):
+    def ensure_clusters(self, ttl_days=None, only_observation_ids=None):
         ttl_days = ttl_days or self.decay["cluster_ttl_days"]
         """Thin formal cluster rows (the maintainer, 2026-12-29): a cluster is
         not merely emergent linked observations.  Each active claim
@@ -1279,9 +1374,16 @@ class LiteKG:
         expires = (datetime.fromisoformat(now.replace("Z", "+00:00"))
                    + timedelta(days=ttl_days)).isoformat(
                        timespec="seconds")
+        _only = (set(only_observation_ids)
+                 if only_observation_ids is not None else None)
         for o in self.db.execute(
                 "SELECT * FROM observations WHERE status='active' "
                 "ORDER BY created_at,id").fetchall():
+            if _only is not None and o["id"] not in _only and \
+                    not o["cluster_id"]:
+                # Deferred rows stay unclustered for a later pass.
+                # Already-clustered rows may refresh reinforcement.
+                continue
             cid = o["cluster_id"] or f"cluster:{o['id']}"
             dups = self.db.execute(
                 "SELECT id,author,created_at FROM observations WHERE "
@@ -1437,9 +1539,94 @@ class LiteKG:
             return None
         d = dict(r); d.pop("embedding", None); return d
 
+    def observation_by_external_link(self, external_namespace,
+                                     external_link_id=None):
+        """Composite lookup.  Accepts (namespace, link_id) or a
+        single 'namespace:key' shorthand."""
+        if external_link_id is None and external_namespace and \
+                ":" in str(external_namespace):
+            external_namespace, external_link_id = \
+                str(external_namespace).split(":", 1)
+        if not external_namespace or not external_link_id:
+            return None
+        r = self.db.execute(
+            "SELECT * FROM observations WHERE external_namespace=? "
+            "AND external_link_id=?",
+            (external_namespace, external_link_id)).fetchone()
+        if not r:
+            return None
+        d = dict(r); d.pop("embedding", None); return d
+
+    def observation_by_linked_id(self, linked_id):
+        return self.observation_by_external_link(linked_id)
+
+    def has_linked_id(self, linked_id):
+        return self.observation_by_linked_id(linked_id) is not None
+
+    @staticmethod
+    def make_linked_id(producer, key):
+        producer = str(producer).strip().strip(":")
+        key = str(key).strip()
+        if not producer or not key:
+            raise ValueError("linked_id needs producer and key")
+        return f"{producer}:{key}"
+
+    def exists_by_external_link(self, external_namespace,
+                                external_link_id=None):
+        """Does an observation exist with this external link?"""
+        return self.observation_by_external_link(
+            external_namespace, external_link_id) is not None
+
+    def list_by_external_namespace(self, external_namespace,
+                                   limit=200):
+        """All linked observations a producer namespace inserted."""
+        out = []
+        for r in self.db.execute(
+                "SELECT * FROM observations WHERE "
+                "external_namespace=? ORDER BY created_at,id LIMIT ?",
+                (external_namespace, limit)):
+            d = dict(r); d.pop("embedding", None); out.append(d)
+        return out
+
+    def get_observation_by_external_link(self, external_namespace,
+                                         external_link_id=None):
+        """Full chain: exists? observation -> resulting cluster ->
+        workflow link/state/disposition."""
+        obs = self.observation_by_external_link(
+            external_namespace, external_link_id)
+        ns = obs["external_namespace"] if obs else external_namespace
+        lid = obs["external_link_id"] if obs else external_link_id
+        if not obs:
+            return {"exists": False, "external_namespace": ns,
+                    "external_link_id": lid,
+                    "linked_id": f"{ns}:{lid}" if lid else ns,
+                    "observation": None, "cluster": None,
+                    "workflow": None}
+        cluster = (self.get_cluster(obs["cluster_id"])
+                   if obs.get("cluster_id") else None)
+        workflow = None
+        if cluster:
+            workflow = {
+                "workflow_id": cluster.get("workflow_id"),
+                "workflow_state": cluster.get("workflow_state"),
+                "disposition": cluster.get("disposition"),
+                "dispatch_epoch": cluster.get("dispatch_epoch"),
+                "dispatch_decision": cluster.get("dispatch_decision"),
+                "dispatch_decision_reason":
+                    cluster.get("dispatch_decision_reason"),
+                "cooldown_until": cluster.get("cooldown_until"),
+                "linked": bool(cluster.get("workflow_id")),
+            }
+        return {"exists": True, "external_namespace": ns,
+                "external_link_id": lid,
+                "linked_id": f"{ns}:{lid}",
+                "observation": obs, "cluster": cluster,
+                "workflow": workflow}
+
     def list_observations(self, cluster_id=None, entity_id=None,
                           status=None, author=None, since=None,
-                          limit=200):
+                          linked_id=None, external_namespace=None,
+                          external_link_id=None, limit=200):
         q = "SELECT * FROM observations WHERE 1=1"; args = []
         if cluster_id:
             q += " AND cluster_id=?"; args.append(cluster_id)
@@ -1451,6 +1638,14 @@ class LiteKG:
             q += " AND author=?"; args.append(author)
         if since:
             q += " AND created_at>=?"; args.append(since)
+        if linked_id:
+            q += " AND linked_id=?"; args.append(linked_id)
+        if external_namespace:
+            q += " AND external_namespace=?"
+            args.append(external_namespace)
+        if external_link_id:
+            q += " AND external_link_id=?"
+            args.append(external_link_id)
         q += " ORDER BY created_at,id LIMIT ?"; args.append(limit)
         out = []
         for r in self.db.execute(q, args):
@@ -2478,10 +2673,15 @@ class Consolidator:
             self._link_unlinked()
             self._merge_entities()
             self._judge_observations()
-            self.kg.ensure_clusters()
+            _only = None
+            if self._eligible_ids is not None:
+                _only = set(self._eligible_ids)
+                for _oid in list(_only):
+                    _only.update(self.kg.observation_family(_oid))
+            self.kg.ensure_clusters(only_observation_ids=_only)
             proposals = self._derive_work()
             proposals += self._model_proposals()
-            self.kg.ensure_clusters()
+            self.kg.ensure_clusters(only_observation_ids=_only)
             self._recompute_work()
         finally:
             try:

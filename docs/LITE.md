@@ -395,7 +395,7 @@ immutable observation IDs; lookalikes never merge on similarity.
 
 ## Evaluation
 
-All final evidence local model (local) + BGE-M3 on the local machine,
+All final evidence LocalModel (local) + BGE-M3 on the Mac mini,
 2026-12-29, unless labeled stub. Full Ceres numbers are the prior
 reference implementation on identical scenarios.
 
@@ -415,10 +415,10 @@ reference implementation on identical scenarios.
 
 - Full Ceres: 33/33, 82 calls (judge 60, splitter 13, triage 1,
   miner 8).
-- Lite v1 local model: 30/33, 134 calls — judge 112 (uncached work-
+- Lite v1 LocalModel: 30/33, 134 calls — judge 112 (uncached work-
   fuzzy lane re-judging every sweep), day-75 migration blocked by
   judge-called contradiction.
-- Lite v2 local model: 29/33, 89 calls (judge 52, splitter 17,
+- Lite v2 LocalModel: 29/33, 89 calls (judge 52, splitter 17,
   proposal 20) — temporal guard + verdict cache fixed economics;
   mined-precondition justification bug blocked day-16/75 unblocking;
   ungated proposal calls cost 20 vs full miner 8.
@@ -426,7 +426,7 @@ reference implementation on identical scenarios.
   removal justification and satisfies preconditions even if
   attached; proposal threshold is dirty + no open candidate (new
   traces reinforce the existing cluster).
-- Lite v3 local model: **33/33, 70 calls** (judge 48, splitter
+- Lite v3 LocalModel: **33/33, 70 calls** (judge 48, splitter
   17, proposal 5) vs full Ceres 33/33, 82 — same checkpoints,
   fewer calls, one consolidator instead of four roles.
 - Lite stub/hash: 33/33, 37 calls (plumbing only).
@@ -434,10 +434,10 @@ reference implementation on identical scenarios.
 ### Standing full simulation (planted codebase)
 
 - Full Ceres V4: clean; sweep-1 34 judge calls; triage 6/7;
-  miner 6 proposals → 3 created; FLAG-2005 completed, tests 4/4.
-- Lite local model: 49 total model calls (consolidate-1 judge 26,
+  miner 6 proposals → 3 created; JK-2005 completed, tests 4/4.
+- Lite LocalModel: 49 total model calls (consolidate-1 judge 26,
   splitter 12, proposal 7; consolidate-2 zero calls — idempotent;
-  working agent completed FLAG-2005, tests 4/4; consolidate-3
+  working agent completed JK-2005, tests 4/4; consolidate-3
   1 splitter call). 8 work items, 41 observations, 10 entities.
 
 ### Raytracer external trial replay (identical explorer batches)
@@ -475,7 +475,7 @@ consolidation, dispatch judgment with rationale, dummy workflow
 system (`poc/lite/dummy_workflow.py`: client_id = cluster GUID +
 epoch, states open/completed[done|no_action]/not_yet, idempotent
 creation), query API. Stub run: 2 candidates dispatched and
-completed/done, idempotent retries verified. local model/BGE-M3 run:
+completed/done, idempotent retries verified. LocalModel/BGE-M3 run:
 paraphrase traces merged (reinforcement 2, 2 authors), 5 clusters,
 2 dispatched/completed, idempotent retries verified; note
 `search_clusters('legacy_status_code unused')` ranked keep-claim
@@ -518,7 +518,7 @@ Use a **strong consolidator agent**, not a cheap judge (the maintainer,
 2026-12-29). Consolidation runs infrequently and work is bounded to
 unclustered/new observations plus dirty clusters, so inference cost
 is amortized over the whole observation stream while clustering and
-dispatch quality determine everything downstream. local model (local,
+dispatch quality determine everything downstream. LocalModel (local,
 low effort) is fine for this POC and already reaches 29/30 pair
 accuracy and 33/33 longitudinal; medium/high effort and stronger
 hosted agents are drop-in replacements behind the same judge/
@@ -527,7 +527,7 @@ low|medium|high` (results in evaluation notes); quality/cost/
 latency tradeoff favors strength because the pass is rare and
 bounded, and false merges are the expensive error.
 
-## Realistic-codebase trial (local model explorers, real code)
+## Realistic-codebase trial (LocalModel explorers, real code)
 
 Four explorer agents got random task framings and random file subsets of a
 real ~59MB JavaScript bridge codebase on the local machine (excluded:
@@ -602,3 +602,121 @@ for a small local judge, low effort + strict JSON is the sweet spot; the
 strong-consolidator recommendation applies to a hosted frontier model
 where effort buys judgment quality without breaking the output contract,
 and consolidation is infrequent and bounded so its cost is amortized.
+
+## Fully agentic consolidator (primary path, Dec 29 2026)
+
+Review finding: the fixed-sequence pipeline chose retrieval/judging
+order in Python; the model only judged selected inputs. Pair accuracy
+did not prove an agent can find candidates itself, and demo/trial
+dispatch-every-ready with fixed rationale hid dispatch judgment.
+
+Primary path is now `poc/lite/agentic.py`: a strong model with a
+persistent playbook and bounded batch of unclustered observations
+chooses the next tool, inspects results, and revises approach until
+the batch completes or a bound pauses it. Tools: counts, list cluster
+summaries, search by meaning/keyword, inspect cluster/observation
+traces, prior workflow outcomes including expired/suppressed,
+join/create cluster, preserve competing claims, update summary,
+dispatch/defer with specific reason. Code enforces atomic writes,
+eligibility, cooldowns, one open workflow per cluster, and workflow
+identity. Observers remain write-only; workflow system owns
+investigation/execution. Pipeline Consolidator remains comparison
+baseline only (`demo.py --path pipeline`).
+
+Playbook: summaries fit -> read together; unclear match -> another
+search/inspect evidence; same issue and agreement are separate
+questions; independent support counted separately from repeats;
+before dispatch check existing investigation and explain why the
+cluster merits a slot now.
+
+Acceptance fixtures (`poc/lite/agentic_eval.py`): small fixture reads
+summaries and groups paraphrases with zero semantic searches; larger
+fixture locates a buried match among 60+ clusters via agent-chosen
+retrieval, preserves opposing claim separately, dispatches a
+high-impact singleton, defers a heavily repeated weak signal.
+Embeddings available in both. Playbook/tool calls/selected cluster
+IDs/decisions/rationales saved in results JSON.
+
+Deferred preservation: bounded passes leave unfinished observations
+unclustered in storage across restarts (six observations, cap two:
+4/2/0 unclustered, fourth pass zero model calls). `ensure_clusters`
+no longer visits every active observation.
+
+Cluster-owned dispatch retries: epoch/idempotency key are reserved
+atomically on the cluster before the remote workflow call and reused
+after crash/restart. Two work rows for one cluster cannot create two
+workflows. `not_yet` keeps association open; legitimate second epoch
+requires cooldown elapsed plus post-outcome evidence.
+
+Consolidation value measurement (`poc/lite/taskd_trial.py`):
+overlapping independent observers on a realistic codebase, frozen
+observation replay through raw review vs pipeline vs agentic arms,
+blind reviewer maps anonymized candidates to gold distinct actionable
+issues; report tokens/calls per verified issue. Dummy completions do
+not establish usefulness.
+
+## Optional unique linked identifier (2026-12-29)
+
+Arbitrary observations need no identity beyond their own ID. Structured
+workflows (e.g. a knob-removal flow that enumerates knobs) may attach an
+optional composite external link (`external_namespace` +
+`external_link_id`, both optional, both-or-neither) to an observation:
+
+- `(external_namespace, external_link_id)` is composite-unique; the
+  same link ID under different producer namespaces never collides.
+  Unlinked observations (`NULL`) never collide.
+- Insert is idempotent: re-inserting the same composite link returns the
+  existing observation with `already_inserted: true`, never a second row.
+- Query API: `observation_by_linked_id(linked_id)`, `has_linked_id(...)`,
+  and `list_observations(linked_id=...)` let a structured workflow check
+  whether its linked observation is already inserted and manage it that way.
+- A unique linked observation is a cluster of one by definition, until
+  independent unlinked observations reinforce the same issue and the
+  consolidator joins them to its cluster.
+- This is a simple layer on top, not load-bearing for arbitrary
+  observations: write-only independence and consolidator clustering are
+  unchanged for unlinked traces.
+
+Query chain: `exists_by_external_link(namespace, link_id)`,
+`list_by_external_namespace(namespace)`, and
+`get_observation_by_external_link(namespace, link_id)` return
+`{exists, observation, cluster, workflow:{workflow_id, workflow_state,
+disposition, dispatch_epoch, dispatch_decision, cooldown_until, linked}}`,
+so a producer can go from its linked ID to the resulting cluster and
+whether it is linked to a workflow and in what state. Namespace linked
+IDs by producer (`make_linked_id("knob-removal", "JK-3003")` →
+`knob-removal:JK-3003`) to avoid collisions across structured workflows.
+
+## Task D measurement (2026-12-29, local model)
+
+Overlapping independent observers (8 observers, 12 files, each file seen
+by exactly 2 observers, different task framings) produced 31 frozen
+observations from a realistic JS bridge snapshot (SHA-256 manifest
+recorded at snapshot time). The same frozen inputs were replayed through
+three arms; a blind reviewer (anonymized/shuffled candidates, same local
+model) built 23 gold distinct actionable issues.
+
+| Arm | Candidates | Distinct gold covered | Misses | Duplicates | False | Consolidation tokens | Tokens / verified issue |
+|---|---|---|---|---|---|---|---|
+| Raw stateless review (1 call, all observations in context) | 23 | 23 | 0 | 13 | 0 | 7,020 | 305 |
+| Existing pipeline (56 model calls; token count covers proposal calls only, judge calls uncounted) | 18 | 17 | 6 | 10 | 0 (+1 unverifiable) | 11,710 counted | 689 counted |
+| Fully agentic consolidator (78 calls, 4 bounded passes of 8) | 16 dispatched | 15 | 8 | 10 | 0 | 324,467 | 21,631 |
+
+Honest reading: at this scale (31 observations fit in one context) and
+with this local model, the agentic consolidator is **not** token-efficient
+and covered fewer distinct issues than raw review; it split some
+paraphrase pairs into duplicate clusters and deferred some real issues.
+Its value is not raw consolidation economics here — it is persistent
+state, bounded resumable passes, cluster-owned dispatch identity,
+cooldowns, and dispatch/defer rationales that a stateless review cannot
+provide. A stronger consolidator model and larger-than-context
+observation volumes are the conditions under which the agentic path is
+expected to pay; that remains to be measured. Dummy workflow completions
+were not used as usefulness evidence.
+
+Bugs found by this trial and fixed: pipeline `Consolidator.run()` closes
+the judge it was given (server had to restart for later arms); a single
+31-observation agentic batch exhausted its token budget before
+disposition (bounded batches of 8 with repeated passes fixed it);
+full-transcript prompts grew quadratically (compact action log + recent
+results only).
