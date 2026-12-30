@@ -89,6 +89,118 @@ class SchemaAndIntakeTest(StoreTestCase):
         self.assertNotIn("work_items", rows)
         self.assertNotIn("cluster_competition", rows)
 
+    def test_index_catalog_and_routine_query_plans(self):
+        indexes = {
+            row[0]: row[1] for row in self.store.db.execute(
+                "SELECT name,sql FROM sqlite_master "
+                "WHERE type='index' AND name NOT LIKE 'sqlite_%'")}
+        self.assertEqual(set(indexes), {
+            "active_external_identity",
+            "idx_clusters_active_updated",
+            "idx_clusters_decision",
+            "idx_observations_active_created",
+            "idx_observations_cluster",
+            "idx_observations_external_history",
+            "idx_observations_unclustered"})
+        self.assertNotIn("idx_dispatches_cluster", indexes)
+        self.assertIn("WHERE status!='expired'",
+                      indexes["idx_clusters_active_updated"])
+        self.assertIn("WHERE status='active'",
+                      indexes["idx_observations_active_created"])
+        self.assertIn(
+            "external_namespace IS NOT NULL",
+            indexes["idx_observations_external_history"])
+
+        # Many retired rows, few active: ordering/totals remain the
+        # active set even before a sweep records elapsed expiry.
+        for i in range(200):
+            cid = f"cluster:retired-{i}"
+            self.store.db.execute(
+                "INSERT INTO clusters(id,guid,representative_text,"
+                "status,decision_state,expires_at,expired_at,"
+                "created_at,updated_at) VALUES(?,?,?,'expired',"
+                "'expired','2027-04-01T12:00:00+00:00',"
+                "'2027-04-01T12:00:00+00:00',"
+                "'2027-01-01T12:00:00+00:00',"
+                "'2027-01-01T12:00:00+00:00')",
+                (cid, f"guid-{i}", f"retired {i}"))
+            self.store.db.execute(
+                "INSERT INTO observations(id,text,author,status,"
+                "cluster_id,external_namespace,external_link_id,"
+                "created_at,confirmed_at,expired_at) VALUES(?,?,?,"
+                "'expired',?,'flag-removal',?,"
+                "'2027-01-01T12:00:00+00:00',"
+                "'2027-01-01T12:00:00+00:00',"
+                "'2027-04-01T12:00:00+00:00')",
+                (f"obs:retired-{i}", f"retired {i}", "agent:a", cid,
+                 f"flag-{i}"))
+        self.store.db.commit()
+        active_ids = []
+        for i in range(3):
+            self.observe(f"obs:active-{i}", f"active {i}", "agent:a")
+            active_ids.append(self.tools._create_cluster(
+                f"obs:active-{i}", f"active {i}", "signal")["id"])
+        for i, cid in enumerate(active_ids):
+            self.store.db.execute(
+                "UPDATE clusters SET updated_at=? WHERE id=?",
+                (f"2027-02-0{i + 1}T12:00:00+00:00", cid))
+        self.store.db.commit()
+        summaries = self.tools.list_cluster_summaries(limit=2)
+        self.assertEqual(summaries["total"], 3)
+        self.assertEqual(
+            [item["id"] for item in summaries["items"]],
+            list(reversed(active_ids))[:2])
+        self.assertEqual(
+            [o["id"] for o in self.store.list_observations(limit=10)],
+            ["obs:active-0", "obs:active-1", "obs:active-2"])
+        # Elapsed expiry is effective before any sweep records it.
+        self.observe("obs:pending", "pending unswept", "agent:a")
+        self.store.set_clock("2027-04-02T12:00:00+00:00")
+        self.assertEqual(self.store.db.execute(
+            "SELECT status FROM observations WHERE id='obs:pending'"
+        ).fetchone()[0], "active")
+        self.assertEqual(self.store.list_observations(limit=10), [])
+        self.assertEqual(
+            self.tools.list_cluster_summaries(limit=10)["total"], 0)
+        self.assertEqual(self.store.expire_due(),
+                         {"clusters": 3, "observations": 1})
+        self.assertEqual(self.store.expire_due(),
+                         {"clusters": 0, "observations": 0})
+        self.store.set_clock("2027-01-01T12:00:00+00:00")
+        plans = {
+            "clusters": "SELECT * FROM clusters "
+                        "WHERE status!='expired' "
+                        "ORDER BY updated_at DESC,id",
+            "observations": "SELECT * FROM observations "
+                            "INDEXED BY "
+                            "idx_observations_active_created "
+                            "WHERE status='active' "
+                            "ORDER BY created_at,id",
+            "pending": "SELECT * FROM observations "
+                       "WHERE status='active' AND cluster_id IS NULL "
+                       "ORDER BY created_at,id",
+            "keyed": "SELECT * FROM observations "
+                     "WHERE external_namespace='flag-removal' "
+                     "AND external_link_id='flag-199' "
+                     "ORDER BY created_at,id",
+            "dispatch": "SELECT * FROM dispatches "
+                        "WHERE cluster_id='cluster:active' "
+                        "ORDER BY epoch",
+        }
+        expected = {
+            "clusters": "idx_clusters_active_updated",
+            "observations": "idx_observations_active_created",
+            "pending": "idx_observations_unclustered",
+            "keyed": "idx_observations_external_history",
+            "dispatch": "sqlite_autoindex_dispatches_",
+        }
+        for name, query in plans.items():
+            plan = " ".join(
+                row[3] for row in self.store.db.execute(
+                    "EXPLAIN QUERY PLAN " + query))
+            self.assertIn(expected[name], plan, (name, plan))
+            self.assertNotIn("USE TEMP B-TREE", plan, (name, plan))
+
     def test_observation_id_immutable_and_replay_idempotent(self):
         self.observe("obs:1", "One claim.", "agent:a")
         replay = self.observe("obs:1", "One claim.", "agent:a")
@@ -1806,22 +1918,117 @@ class ClusterLifecycleTest(StoreTestCase):
                          "insufficient_recurrence")
         self.assertEqual(self.workflow.created_count, 1)
 
+    def _closed_cluster(self, disposition):
+        cluster_id = self.make_cluster()
+        first = self.dispatch_cluster(cluster_id)
+        self.store.record_workflow_outcome(
+            first["dispatch_id"], "completed", "workflow-system",
+            disposition=disposition, reason="closed for recurrence test",
+            at="2027-01-05T12:00:00+00:00")
+        return cluster_id
+
+    def _join_confirmed(self, oid, cluster_id, confirmed_at):
+        self.observe(
+            oid, f"legacy_status_code evidence {oid}", "agent:b",
+            confirmed_at=confirmed_at)
+        self.tools._join_cluster(
+            oid, cluster_id, "recurrence evidence")
+
+    def test_recurrence_uses_source_confirmation_after_no_action(self):
+        cluster_id = self._closed_cluster("no_action")
+        # Confirmed Jan 3, delivered/joined Feb 10 after cooldown:
+        # predates Jan 5 closure, so zero recurrence credit.
+        self.store.set_clock("2027-02-10T12:00:00+00:00")
+        self._join_confirmed(
+            "obs:earlier", cluster_id, "2027-01-03T12:00:00+00:00")
+        blocked = self.dispatch_cluster(cluster_id)
+        self.assertEqual(blocked["decision"],
+                         "insufficient_recurrence")
+        self.assertEqual(blocked["new_observations_since_outcome"], 0)
+        self.assertEqual(self.store.db.execute(
+            "SELECT COUNT(*) FROM dispatches").fetchone()[0], 1)
+        # Equal to outcome is not strictly later.
+        self._join_confirmed(
+            "obs:equal", cluster_id, "2027-01-05T12:00:00+00:00")
+        blocked = self.dispatch_cluster(cluster_id)
+        self.assertEqual(blocked["decision"],
+                         "insufficient_recurrence")
+        self.assertEqual(self.workflow.created_count, 1)
+        # Genuinely later source evidence passes; dispatch remains
+        # the agent's choice, exercised here explicitly.
+        self._join_confirmed(
+            "obs:later", cluster_id, "2027-01-06T12:00:00+00:00")
+        dispatched = self.dispatch_cluster(cluster_id)
+        self.assertEqual(dispatched["epoch"], 2)
+        self.assertEqual(self.workflow.created_count, 2)
+
+    def test_recurrence_after_done_requires_two_later_confirmations(self):
+        cluster_id = self._closed_cluster("done")
+        self.store.set_clock("2027-02-10T12:00:00+00:00")
+        self._join_confirmed(
+            "obs:earlier", cluster_id, "2027-01-03T12:00:00+00:00")
+        self._join_confirmed(
+            "obs:equal", cluster_id, "2027-01-05T12:00:00+00:00")
+        self._join_confirmed(
+            "obs:later-1", cluster_id, "2027-01-06T12:00:00+00:00")
+        self.store.set_clock("2027-04-05T12:00:00+00:00")
+        blocked = self.dispatch_cluster(cluster_id)
+        self.assertEqual(blocked["decision"],
+                         "insufficient_recurrence")
+        self.assertEqual(blocked["new_observations_since_outcome"], 1)
+        self.assertEqual(blocked["needed"], 2)
+        self.assertEqual(self.store.db.execute(
+            "SELECT COUNT(*) FROM dispatches").fetchone()[0], 1)
+        self._join_confirmed(
+            "obs:later-2", cluster_id, "2027-01-07T12:00:00+00:00")
+        dispatched = self.dispatch_cluster(cluster_id)
+        self.assertEqual(dispatched["epoch"], 2)
+
     def test_receipt_replay_after_expiry_strips_identity(self):
-        self.observe("obs:1", "stale helper unused", "agent:a")
-        decisions = [{
-            "ref": "stale", "observation_ids": ["obs:1"],
-            "action": "create", "summary": "stale helper unused",
-            "disposition": "defer", "rationale": "weak"}]
+        self.observe("obs:stale", "stale helper unused", "agent:a")
+        self.observe("obs:control", "control helper unused", "agent:b")
+        decisions = [
+            {"ref": "stale", "observation_ids": ["obs:stale"],
+             "action": "create", "summary": "stale helper unused",
+             "disposition": "defer", "rationale": "weak"},
+            {"ref": "control", "observation_ids": ["obs:control"],
+             "action": "create", "summary": "control helper unused",
+             "disposition": "defer", "rationale": "weak"}]
         first = self.tools.submit_decisions(
             decisions, batch_id="receipt-expiry")
-        cluster_id = first["receipts"][0]["cluster_id"]
+        stale_id = first["refs"]["stale"]
+        control_id = first["refs"]["control"]
+        # Keep only the control active past the stale cluster's
+        # April 1 evidence deadline.
+        self.store.set_clock("2027-03-15T12:00:00+00:00")
+        self.observe("obs:control-fresh",
+                     "control helper still unused", "agent:c")
+        self.tools._join_cluster(
+            "obs:control-fresh", control_id, "fresh control evidence")
+        before = (
+            self.store.db.execute(
+                "SELECT COUNT(*) FROM clusters").fetchone()[0],
+            self.store.db.execute(
+                "SELECT COUNT(*) FROM dispatches").fetchone()[0],
+            self.workflow.created_count)
         self.store.set_clock("2027-05-01T12:00:00+00:00")
         replay = self.tools.submit_decisions(
             decisions, batch_id="receipt-expiry")
-        self.assertEqual(replay["receipts"][0]["status"],
-                         "already_applied")
-        self.assertNotIn("cluster_id", replay["receipts"][0])
-        self.assertNotIn(cluster_id, json.dumps(replay["receipts"]))
+        self.assertEqual(
+            [r["status"] for r in replay["receipts"]],
+            ["already_applied"] * len(replay["receipts"]))
+        self.assertEqual(replay["refs"], {"control": control_id})
+        self.assertNotIn(stale_id, json.dumps(replay))
+        self.assertNotIn(
+            stale_id, json.dumps(summarize_result(replay)))
+        self.assertIn(control_id, json.dumps(summarize_result(replay)))
+        after = (
+            self.store.db.execute(
+                "SELECT COUNT(*) FROM clusters").fetchone()[0],
+            self.store.db.execute(
+                "SELECT COUNT(*) FROM dispatches").fetchone()[0],
+            self.workflow.created_count)
+        self.assertEqual(after, before)
 
     def test_migration_removes_lifetime_unique_and_reuses_key(self):
         self.store.close()
@@ -1874,6 +2081,8 @@ CREATE TABLE events(
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL,
   actor TEXT, object_type TEXT, object_id TEXT, action TEXT,
   detail_json TEXT NOT NULL DEFAULT '{}');
+CREATE INDEX idx_dispatches_cluster
+  ON dispatches(cluster_id, epoch);
 """)
         embedder = get_embedder("hash")
         blob = embedder.encode(["legacy flag removal candidate"])[0]
@@ -1910,6 +2119,22 @@ CREATE TABLE events(
             "SELECT sql FROM sqlite_master WHERE type='index' AND "
             "name='active_external_identity'").fetchone()[0]
         self.assertIn("WHERE status='active'", index_sql)
+        migrated_indexes = {
+            row[0]: row[1] for row in self.store.db.execute(
+                "SELECT name,sql FROM sqlite_master "
+                "WHERE type='index' AND name NOT LIKE 'sqlite_%'")}
+        self.assertNotIn("idx_dispatches_cluster", migrated_indexes)
+        self.assertIn("idx_clusters_active_updated", migrated_indexes)
+        self.assertIn("idx_observations_active_created",
+                      migrated_indexes)
+        self.assertIn("idx_observations_external_history",
+                      migrated_indexes)
+        self.reopen("2027-06-01T12:00:00+00:00")
+        reopened_indexes = {
+            row[0]: row[1] for row in self.store.db.execute(
+                "SELECT name,sql FROM sqlite_master "
+                "WHERE type='index' AND name NOT LIKE 'sqlite_%'")}
+        self.assertEqual(reopened_indexes, migrated_indexes)
         fresh = self.observe(
             "obs:new", "legacy flag removal candidate", "workflow:flags",
             confirmed_at="2027-06-01T12:00:00+00:00",

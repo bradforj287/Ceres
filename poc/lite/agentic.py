@@ -73,14 +73,20 @@ class ConsolidatorTools:
     def counts(self):
         active_clusters = self.store._active_cluster_rows()
         active_observations = self.store._active_observation_rows()
-        active_ids = {r["id"] for r in active_clusters}
+        active_ids = [r["id"] for r in active_clusters]
         by = lambda rows, col: {  # noqa: E731
             value: sum(1 for r in rows if r[col] == value)
             for value in sorted({r[col] for r in rows},
                                 key=lambda v: str(v))}
-        dispatches = [r for r in self.store.db.execute(
-            "SELECT * FROM dispatches")
-            if r["cluster_id"] in active_ids]
+        if active_ids:
+            placeholders = ",".join("?" * len(active_ids))
+            dispatches_by_state = {
+                row[0]: row[1] for row in self.store.db.execute(
+                    "SELECT workflow_state,COUNT(*) FROM dispatches "
+                    f"WHERE cluster_id IN ({placeholders}) "
+                    "GROUP BY workflow_state", active_ids)}
+        else:
+            dispatches_by_state = {}
         return {
             "observations_by_status": by(
                 active_observations, "status"),
@@ -90,26 +96,35 @@ class ConsolidatorTools:
             "clusters_by_status": by(active_clusters, "status"),
             "clusters_by_workflow_state": by(
                 active_clusters, "workflow_state"),
-            "dispatches_by_state": by(dispatches, "workflow_state"),
+            "dispatches_by_state": dispatches_by_state,
             "active_clusters": len(active_clusters),
             "outstanding": self.outstanding_counts(),
         }
 
     def _awaiting_rows(self):
-        return [r for r in self.store._active_cluster_rows()
-                if r["decision_state"] == "awaiting"
+        # Decision index prefilters; effective activity still checked
+        # in Python before any count/limit is derived.
+        rows = [r for r in self.store.db.execute(
+                    "SELECT * FROM clusters "
+                    "WHERE decision_state='awaiting' "
+                    "AND status!='expired' "
+                    "ORDER BY updated_at DESC,id")
+                if self.store.is_cluster_active(r)
                 and not r["dispatch_reserved_key"]
                 and r["workflow_state"] in (None, "completed")]
+        return rows
 
     def _reserved_rows(self):
-        return [r for r in self.store._active_cluster_rows()
-                if r["dispatch_reserved_key"]]
+        return [r for r in self.store.db.execute(
+                    "SELECT * FROM clusters "
+                    "WHERE status!='expired' "
+                    "AND dispatch_reserved_key IS NOT NULL "
+                    "ORDER BY updated_at DESC,id")
+                if self.store.is_cluster_active(r)]
 
     def outstanding_counts(self):
         return {
-            "unclustered": sum(
-                1 for r in self.store._active_observation_rows()
-                if r["cluster_id"] is None),
+            "unclustered": len(self.store._active_pending_rows()),
             "awaiting_judgment": len(self._awaiting_rows()),
             "reserved_dispatch": len(self._reserved_rows()),
         }
@@ -139,7 +154,7 @@ class ConsolidatorTools:
         d = dict(row)
         members = [r for r in self.store.db.execute(
             "SELECT * FROM observations WHERE cluster_id=? "
-            "ORDER BY created_at,id", (d["id"],))
+            "AND status='active' ORDER BY created_at,id", (d["id"],))
             if self.store.is_observation_active(r)]
         deadline = self.store.cluster_effective_expiry(row)
         out = {
@@ -170,8 +185,7 @@ class ConsolidatorTools:
     def outstanding_work(self, limit=50):
         limit = max(1, int(limit))
         unclustered = [r["id"] for r in
-                       self.store._active_observation_rows()
-                       if r["cluster_id"] is None][:limit]
+                       self.store._active_pending_rows()][:limit]
         awaiting_rows = sorted(
             self._awaiting_rows(),
             key=lambda r: (r["decision_pending_since"] or
@@ -267,7 +281,8 @@ class ConsolidatorTools:
             text = (r["representative_text"] or "").lower()
             member_text = " ".join(
                 x["text"].lower() for x in self.store.db.execute(
-                    "SELECT * FROM observations WHERE cluster_id=?",
+                    "SELECT * FROM observations WHERE cluster_id=? "
+                    "AND status='active'",
                     (r["id"],))
                 if self.store.is_observation_active(x))
             overlap = len(tokens & set(re.findall(
@@ -339,10 +354,10 @@ class ConsolidatorTools:
             self.store.db.commit()
 
     def _refresh_cluster(self, cluster_id):
-        rows = self.store.db.execute(
+        active = self.store.db.execute(
             "SELECT * FROM observations WHERE cluster_id=? "
-            "ORDER BY created_at,id", (cluster_id,)).fetchall()
-        active = [r for r in rows if r["status"] == "active"]
+            "AND status='active' ORDER BY created_at,id",
+            (cluster_id,)).fetchall()
         authors = {r["author"] for r in active}
         latest = max(
             [(r["confirmed_at"] or r["created_at"]) for r in active],
@@ -490,9 +505,19 @@ class ConsolidatorTools:
                     "cooldown_until": c["cooldown_until"],
                     "error": "cluster in cooldown"}
         if c["workflow_state"] == "completed" and c["outcome_at"]:
+            # Recurrence counts evidence confirmed at the source
+            # strictly after closure, not evidence merely delivered
+            # after closure.  Ordinary traces fall back to creation
+            # time when no confirmation was supplied.  Externally
+            # keyed traces are excluded: their confirmed_at is
+            # mutable freshness state, and a rescan is never new
+            # independent evidence.
             new_obs = self.store.db.execute(
                 "SELECT COUNT(*) FROM observations WHERE "
-                "cluster_id=? AND created_at>?",
+                "cluster_id=? AND status='active' "
+                "AND external_namespace IS NULL "
+                "AND external_link_id IS NULL "
+                "AND COALESCE(confirmed_at,created_at)>?",
                 (c["id"], c["outcome_at"])).fetchone()[0]
             need = self.store.decay["recurrence_new_observations"] \
                 if c["disposition"] == "done" else 1
@@ -812,8 +837,17 @@ class ConsolidatorTools:
                 self.store.db.rollback()
                 raise
 
+        # ``refs`` is executor-private resolution state: dependents
+        # in this batch may need a durable ID even when replaying an
+        # operation whose cluster has since expired.  Only mappings
+        # to currently active clusters cross the model-facing
+        # boundary; expired IDs remain only in durable receipts /
+        # archive audit records.
+        public_refs = {
+            ref: cluster_id for ref, cluster_id in refs.items()
+            if self.store.is_cluster_active(cluster_id)}
         return {"batch_id": batch_id, "receipts": receipts,
-                "refs": refs,
+                "refs": public_refs,
                 "applied": sum(r["status"] == "applied" for r in receipts),
                 "already_applied": sum(
                     r["status"] == "already_applied" for r in receipts),
@@ -919,8 +953,7 @@ class AgenticConsolidator:
         self.playbook = playbook or PLAYBOOK
 
     def _batch(self):
-        rows = [r for r in self.store._active_observation_rows()
-                if r["cluster_id"] is None]
+        rows = self.store._active_pending_rows()
         batch = [{
             key: r[key] for key in (
                 "id", "text", "author", "created_at", "confirmed_at",

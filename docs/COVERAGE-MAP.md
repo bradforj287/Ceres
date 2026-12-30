@@ -13,7 +13,7 @@ Current retained suite:
 python3 -m unittest poc.tests.test_ceres_lite
 ```
 
-68 tests cover schema/intake, external identity and atomicity,
+71 tests cover schema/intake, external identity and atomicity,
 clustering and ordinary opposing claims, exact identifier retrieval,
 dispatch/outcomes, batch receipts and recovery, contract/adapter
 malformed input, acceptance fixtures, structured producers, the P0
@@ -62,7 +62,14 @@ Cleanup added explicit tests for:
 - external source-confirmation refresh, silence, late delivery,
   simultaneous import, reuse after expiry, and migrated-database
   lifetime-unique removal;
-- pending-observation backlog rule and receipt replay after expiry.
+- pending-observation backlog rule and receipt replay after expiry,
+  including the entire response/summary and an active control ref;
+- recurrence from source-confirmation time strictly after closure
+  (earlier/equal/later for `no_action` and `done`, external rescans
+  excluded);
+- index catalog, routine query plans, ordering/totals with many
+  retired rows, unswept expiry, and migrated-store removal of the
+  redundant dispatch index.
 
 ## Explicit behavior losses
 

@@ -87,19 +87,38 @@ CREATE TABLE IF NOT EXISTS events(
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL,
   actor TEXT, object_type TEXT, object_id TEXT, action TEXT,
   detail_json TEXT NOT NULL DEFAULT '{}');
+"""
+
+# One index definition for fresh and migrated stores.  Stored status
+# is only a prefilter: ownership/suppression/elapsed-deadline checks
+# still decide effective activity before ranking, limits, counts, or
+# pagination.  There is deliberately no ordinary
+# dispatches(cluster_id, epoch) index: UNIQUE(cluster_id, epoch)
+# already provides that access path.
+INDEX_SCHEMA = """
 CREATE INDEX IF NOT EXISTS idx_observations_cluster
   ON observations(cluster_id);
 CREATE INDEX IF NOT EXISTS idx_observations_unclustered
   ON observations(status, cluster_id, created_at, id);
+CREATE INDEX IF NOT EXISTS idx_observations_active_created
+  ON observations(created_at, id)
+  WHERE status='active';
+CREATE INDEX IF NOT EXISTS idx_observations_external_history
+  ON observations(external_namespace, external_link_id,
+                  created_at, id)
+  WHERE external_namespace IS NOT NULL
+    AND external_link_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_clusters_decision
   ON clusters(decision_state, status);
-CREATE INDEX IF NOT EXISTS idx_dispatches_cluster
-  ON dispatches(cluster_id, epoch);
+CREATE INDEX IF NOT EXISTS idx_clusters_active_updated
+  ON clusters(updated_at DESC, id)
+  WHERE status!='expired';
 CREATE UNIQUE INDEX IF NOT EXISTS active_external_identity
   ON observations(external_namespace, external_link_id)
   WHERE status='active'
     AND external_namespace IS NOT NULL
     AND external_link_id IS NOT NULL;
+DROP INDEX IF EXISTS idx_dispatches_cluster;
 """
 
 
@@ -156,6 +175,8 @@ class LiteStore:
         self.db.executescript(SCHEMA)
         self.db.commit()
         self._migrate()
+        self.db.executescript(INDEX_SCHEMA)
+        self.db.commit()
         models = {r[0] for r in self.db.execute(
             "SELECT DISTINCT embedding_model FROM observations "
             "WHERE embedding_model IS NOT NULL")}
@@ -254,17 +275,7 @@ class LiteStore:
         self.db.execute(
             "UPDATE observations SET confirmed_at=created_at "
             "WHERE confirmed_at IS NULL")
-        self.db.executescript("""
-CREATE INDEX IF NOT EXISTS idx_observations_cluster
-  ON observations(cluster_id);
-CREATE INDEX IF NOT EXISTS idx_observations_unclustered
-  ON observations(status, cluster_id, created_at, id);
-CREATE UNIQUE INDEX IF NOT EXISTS active_external_identity
-  ON observations(external_namespace, external_link_id)
-  WHERE status='active'
-    AND external_namespace IS NOT NULL
-    AND external_link_id IS NOT NULL;
-""")
+        self.db.executescript(INDEX_SCHEMA)
         self.db.commit()
 
     def close(self):
@@ -385,13 +396,28 @@ CREATE UNIQUE INDEX IF NOT EXISTS active_external_identity
         return _parse_ts(at or self.now()) < self._pending_deadline(row)
 
     def _active_cluster_rows(self, at=None):
+        # Stored status is a partial-index prefilter only; effective
+        # ownership/suppression/deadline checks run before callers
+        # rank, limit, count, or paginate.
         return [row for row in self.db.execute(
-            "SELECT * FROM clusters ORDER BY updated_at DESC,id")
+            "SELECT * FROM clusters WHERE status!='expired' "
+            "ORDER BY updated_at DESC,id")
             if self.is_cluster_active(row, at)]
 
     def _active_observation_rows(self, at=None):
+        # INDEXED BY is deliberate: without it SQLite chooses the
+        # pending-work index on status and then temp-sorts, even
+        # when almost every row is retired.
         return [row for row in self.db.execute(
-            "SELECT * FROM observations ORDER BY created_at,id")
+            "SELECT * FROM observations "
+            "INDEXED BY idx_observations_active_created "
+            "WHERE status='active' ORDER BY created_at,id")
+            if self.is_observation_active(row, at)]
+
+    def _active_pending_rows(self, at=None):
+        return [row for row in self.db.execute(
+            "SELECT * FROM observations WHERE status='active' "
+            "AND cluster_id IS NULL ORDER BY created_at,id")
             if self.is_observation_active(row, at)]
 
     def _retire_cluster(self, row, at=None):
@@ -468,13 +494,22 @@ CREATE UNIQUE INDEX IF NOT EXISTS active_external_identity
             self.db.execute("BEGIN IMMEDIATE")
         try:
             clusters = 0
+            # Routine sweep scans only stored-non-expired clusters
+            # (partial index) plus the narrow legacy case of an
+            # expired cluster whose members were never retired.
             for row in self.db.execute(
-                    "SELECT * FROM clusters").fetchall():
+                    "SELECT * FROM clusters WHERE status!='expired' "
+                    "UNION ALL SELECT * FROM clusters "
+                    "WHERE status='expired' AND EXISTS ("
+                    "SELECT 1 FROM observations "
+                    "WHERE observations.cluster_id=clusters.id "
+                    "AND observations.status='active')").fetchall():
                 clusters += bool(self._retire_cluster(row, at))
             observations = 0
             for row in self.db.execute(
                     "SELECT * FROM observations WHERE status='active' "
-                    "AND cluster_id IS NULL").fetchall():
+                    "AND cluster_id IS NULL "
+                    "ORDER BY created_at,id").fetchall():
                 observations += bool(
                     self._retire_pending_observation(row, at))
             if own_transaction:
@@ -772,9 +807,13 @@ CREATE UNIQUE INDEX IF NOT EXISTS active_external_identity
             deadline.isoformat(timespec="seconds") if deadline else None)
         out["active"] = self.is_cluster_active(row)
         if include_observations:
-            members = self.db.execute(
+            member_sql = (
                 "SELECT * FROM observations WHERE cluster_id=? "
-                "ORDER BY created_at,id", (row["id"],)).fetchall()
+                "ORDER BY created_at,id" if archive else
+                "SELECT * FROM observations WHERE cluster_id=? "
+                "AND status='active' ORDER BY created_at,id")
+            members = self.db.execute(
+                member_sql, (row["id"],)).fetchall()
             if not archive:
                 members = [m for m in members
                            if self.is_observation_active(m)]
@@ -804,13 +843,23 @@ CREATE UNIQUE INDEX IF NOT EXISTS active_external_identity
     def list_clusters(self, status=None, updated_since=None,
                       workflow_state=None, limit=100):
         """Active clusters only, filtered before limit."""
+        clauses = ["status!='expired'"]
+        params = []
+        if status:
+            clauses.append("status=?")
+            params.append(status)
+        if workflow_state:
+            clauses.append("workflow_state=?")
+            params.append(workflow_state)
+        if updated_since:
+            clauses.append("updated_at>=?")
+            params.append(updated_since)
         out = []
-        for row in self._active_cluster_rows():
-            if status and row["status"] != status:
-                continue
-            if workflow_state and row["workflow_state"] != workflow_state:
-                continue
-            if updated_since and row["updated_at"] < updated_since:
+        for row in self.db.execute(
+                "SELECT * FROM clusters WHERE " +
+                " AND ".join(clauses) +
+                " ORDER BY updated_at DESC,id", params):
+            if not self.is_cluster_active(row):
                 continue
             out.append(self._cluster_dict(
                 row, include_observations=False))
@@ -851,21 +900,32 @@ CREATE UNIQUE INDEX IF NOT EXISTS active_external_identity
                           external_namespace=None,
                           external_link_id=None, limit=200):
         """Active observations only, filtered before limit."""
+        clauses = ["status='active'"]
+        params = []
+        for column, value in (
+                ("cluster_id", cluster_id), ("status", status),
+                ("author", author),
+                ("external_namespace", external_namespace),
+                ("external_link_id", external_link_id)):
+            if value is not None:
+                clauses.append(f"{column}=?")
+                params.append(value)
+        if since:
+            clauses.append("created_at>=?")
+            params.append(since)
+        # Membership/external-history queries have their own access
+        # paths; the general active listing uses the partial index.
+        indexed_by = (
+            "" if cluster_id is not None or
+            (external_namespace is not None and
+             external_link_id is not None)
+            else " INDEXED BY idx_observations_active_created")
         out = []
-        for row in self._active_observation_rows():
-            if cluster_id is not None and row["cluster_id"] != cluster_id:
-                continue
-            if status is not None and row["status"] != status:
-                continue
-            if author is not None and row["author"] != author:
-                continue
-            if external_namespace is not None and \
-                    row["external_namespace"] != external_namespace:
-                continue
-            if external_link_id is not None and \
-                    row["external_link_id"] != external_link_id:
-                continue
-            if since and row["created_at"] < since:
+        for row in self.db.execute(
+                "SELECT * FROM observations" + indexed_by +
+                " WHERE " + " AND ".join(clauses) +
+                " ORDER BY created_at,id", params):
+            if not self.is_observation_active(row):
                 continue
             out.append(self._observation_dict(row))
             if len(out) >= limit:
@@ -983,8 +1043,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS active_external_identity
         if not external_namespace or not external_link_id:
             return None
         for row in self.db.execute(
-                "SELECT * FROM observations WHERE "
-                "external_namespace=? AND external_link_id=? "
+                "SELECT * FROM observations WHERE status='active' "
+                "AND external_namespace=? AND external_link_id=? "
                 "ORDER BY created_at,id",
                 (external_namespace, external_link_id)):
             if self.is_observation_active(row):
@@ -1100,10 +1160,14 @@ CREATE UNIQUE INDEX IF NOT EXISTS active_external_identity
         """Active working-set counts plus explicit archive counts."""
         active_clusters = self._active_cluster_rows()
         active_observations = self._active_observation_rows()
-        active_ids = {row["id"] for row in active_clusters}
-        dispatches = [row for row in self.db.execute(
-            "SELECT * FROM dispatches")
-            if row["cluster_id"] in active_ids]
+        active_ids = [row["id"] for row in active_clusters]
+        if active_ids:
+            placeholders = ",".join("?" * len(active_ids))
+            active_dispatches = self.db.execute(
+                "SELECT COUNT(*) FROM dispatches WHERE cluster_id IN "
+                f"({placeholders})", active_ids).fetchone()[0]
+        else:
+            active_dispatches = 0
         total_observations = self.db.execute(
             "SELECT COUNT(*) FROM observations").fetchone()[0]
         total_clusters = self.db.execute(
@@ -1113,7 +1177,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS active_external_identity
         return {
             "observations": len(active_observations),
             "clusters": len(active_clusters),
-            "dispatches": len(dispatches),
+            "dispatches": active_dispatches,
             "events": self.db.execute(
                 "SELECT COUNT(*) FROM events").fetchone()[0],
             "unclustered": sum(
@@ -1122,7 +1186,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS active_external_identity
             "archived_observations":
                 total_observations - len(active_observations),
             "archived_clusters": total_clusters - len(active_clusters),
-            "archived_dispatches": total_dispatches - len(dispatches)}
+            "archived_dispatches":
+                total_dispatches - active_dispatches}
 
     # -- dispatch ------------------------------------------------------
     def dispatch_payload(self, dispatch_id):

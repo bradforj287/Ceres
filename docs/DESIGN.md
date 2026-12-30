@@ -234,7 +234,12 @@ Receipt time alone never makes an old scan fresh. Silence is normal:
 no missed-run action is taken, and ordinary lifecycle expiry applies.
 
 A rescan is not independent reinforcement and does not satisfy a
-post-outcome new-observation requirement. Tradeoff: a scanner that
+post-outcome new-observation requirement. Recurrence is judged from
+the evidence side of closure: an ordinary observation counts only
+when its source-confirmation time (falling back to creation time) is
+strictly later than the terminal outcome. A report confirmed before
+closure but delivered after cooldown contributes zero; equal-time
+evidence also contributes zero. Tradeoff: a scanner that
 keeps confirming the same fact can keep a closed cluster visible
 indefinitely without triggering another workflow. That visibility is
 intentional—it prevents a duplicate identity bypassing suppression—
@@ -353,6 +358,9 @@ elapsed April evidence deadline cannot cut suppression short.
 Keeping a cooling cluster visible prevents an identical report from
 creating a new ID and bypassing cooldown. It remains matchable until
 it actually expires.
+
+See [Database](DATABASE.md) for the authoritative five-table schema,
+index catalog, row-level lifecycle walkthrough, and migration rules.
 
 ## Opposing claims are ordinary observations
 

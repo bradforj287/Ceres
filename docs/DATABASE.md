@@ -1,10 +1,84 @@
 # Ceres Lite database
 
-The reference store is SQLite with five tables. There is no entity
-table, graph-edge table, cluster-relationship table, or candidate-work
+This is the authoritative database guide for the reference store.
+The store is SQLite with five tables. There is no entity table,
+graph-edge table, cluster-relationship table, or candidate-work
 table. The schema below is the actual schema created by
 `poc/lite/core.py`; legacy databases may retain extra columns or a
 legacy competition table, which current code neither reads nor writes.
+
+## Five tables, two concepts, three operational records
+
+The agent reasons about two concepts: **observations** and
+**clusters**. The other three tables are operational state:
+**dispatches** freeze workflow attempts, **consolidation_operations**
+make decision replay idempotent, and **events** preserve audit
+history.
+
+| Table | One row represents | Key detail |
+|---|---|---|
+| `observations` | One reported trace, optionally assigned to one cluster. | Nullable `cluster_id`; at most one active owner of an external key. |
+| `clusters` | One maintenance signal during one lifetime. | Tool `id` plus stable `guid`; freshness, workflow ownership, and final expiry. |
+| `dispatches` | One workflow attempt for a cluster and epoch. | Unique `(cluster_id, epoch)`, retry/idempotency key, reservation snapshot. |
+| `consolidation_operations` | One durable operation receipt. | `op_id` identifies replay; `batch_id` groups a submission; receipt commits with its operation. |
+| `events` | One audit entry for a change. | `object_type` + `object_id` identify the subject; history remains after expiry. |
+
+```mermaid
+erDiagram
+    CLUSTERS ||--o{ OBSERVATIONS : "logical cluster_id"
+    CLUSTERS ||--o{ DISPATCHES : "logical cluster_id"
+    CLUSTERS ||--o{ EVENTS : "logical object_id if object_type=cluster"
+    OBSERVATIONS ||--o{ EVENTS : "logical object_id if object_type=observation"
+    DISPATCHES ||--o{ EVENTS : "logical object_id if object_type=dispatch"
+
+    OBSERVATIONS {
+        text id PK
+        text cluster_id "nullable logical reference"
+        text external_namespace "nullable"
+        text external_link_id "nullable"
+        text status
+        text created_at
+        text confirmed_at
+    }
+    CLUSTERS {
+        text id PK
+        text guid UK
+        text status
+        text decision_state
+        text workflow_state
+        text expires_at
+        text expired_at
+    }
+    DISPATCHES {
+        text id PK
+        text cluster_id "logical reference"
+        int epoch
+        text idempotency_key UK
+        text workflow_state
+    }
+    CONSOLIDATION_OPERATIONS {
+        text op_id PK
+        text batch_id
+        int op_index
+        text status
+        text result_json
+    }
+    EVENTS {
+        int id PK
+        text object_type
+        text object_id "polymorphic logical reference"
+        text action
+        text ts
+    }
+```
+
+Cardinalities above are logical, not database-enforced foreign
+keys. The reference schema declares no `FOREIGN KEY` constraints;
+store transactions and invariants enforce assignment, ownership, and
+receipt atomicity. `consolidation_operations` intentionally has no
+cluster column: its payload/result JSON may name a cluster for audit
+and replay, but that is not a stored relationship and expired IDs in
+durable receipts are stripped from model-visible replay results.
 
 ## Active versus archive
 
@@ -36,7 +110,7 @@ Explicit archive APIs are `get_cluster_archive`,
 ## Schema
 
 ```sql
-CREATE TABLE observations(
+CREATE TABLE IF NOT EXISTS observations(
   id TEXT PRIMARY KEY, text TEXT NOT NULL, author TEXT NOT NULL,
   author_kind TEXT NOT NULL DEFAULT 'agent',
   provenance_json TEXT NOT NULL DEFAULT '{}',
@@ -47,7 +121,7 @@ CREATE TABLE observations(
   external_namespace TEXT, external_link_id TEXT,
   created_at TEXT NOT NULL, confirmed_at TEXT, expired_at TEXT);
 
-CREATE TABLE clusters(
+CREATE TABLE IF NOT EXISTS clusters(
   id TEXT PRIMARY KEY, guid TEXT NOT NULL UNIQUE,
   representative_text TEXT NOT NULL, embedding BLOB,
   embedding_model TEXT,
@@ -66,7 +140,7 @@ CREATE TABLE clusters(
   next_review_at TEXT, outcome_at TEXT, outcome_reason TEXT,
   created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
 
-CREATE TABLE dispatches(
+CREATE TABLE IF NOT EXISTS dispatches(
   id TEXT PRIMARY KEY, cluster_id TEXT NOT NULL,
   epoch INTEGER NOT NULL, idempotency_key TEXT NOT NULL UNIQUE,
   title TEXT NOT NULL, rationale TEXT,
@@ -77,30 +151,77 @@ CREATE TABLE dispatches(
   created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
   UNIQUE(cluster_id, epoch));
 
-CREATE TABLE consolidation_operations(
+CREATE TABLE IF NOT EXISTS consolidation_operations(
   op_id TEXT PRIMARY KEY, batch_id TEXT, op_index INTEGER,
   kind TEXT, payload_json TEXT, status TEXT, result_json TEXT,
   created_at TEXT, updated_at TEXT);
 
-CREATE TABLE events(
+CREATE TABLE IF NOT EXISTS events(
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL,
   actor TEXT, object_type TEXT, object_id TEXT, action TEXT,
   detail_json TEXT NOT NULL DEFAULT '{}');
 
-CREATE INDEX idx_observations_cluster
+CREATE INDEX IF NOT EXISTS idx_observations_cluster
   ON observations(cluster_id);
-CREATE INDEX idx_observations_unclustered
+CREATE INDEX IF NOT EXISTS idx_observations_unclustered
   ON observations(status, cluster_id, created_at, id);
-CREATE INDEX idx_clusters_decision
+CREATE INDEX IF NOT EXISTS idx_observations_active_created
+  ON observations(created_at, id)
+  WHERE status='active';
+CREATE INDEX IF NOT EXISTS idx_observations_external_history
+  ON observations(external_namespace, external_link_id,
+                  created_at, id)
+  WHERE external_namespace IS NOT NULL
+    AND external_link_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_clusters_decision
   ON clusters(decision_state, status);
-CREATE INDEX idx_dispatches_cluster
-  ON dispatches(cluster_id, epoch);
-CREATE UNIQUE INDEX active_external_identity
+CREATE INDEX IF NOT EXISTS idx_clusters_active_updated
+  ON clusters(updated_at DESC, id)
+  WHERE status!='expired';
+CREATE UNIQUE INDEX IF NOT EXISTS active_external_identity
   ON observations(external_namespace, external_link_id)
   WHERE status='active'
     AND external_namespace IS NOT NULL
     AND external_link_id IS NOT NULL;
 ```
+
+The same index definitions are applied on fresh creation, migration,
+and reopening. Migration also executes
+`DROP INDEX IF EXISTS idx_dispatches_cluster`: that ordinary index
+duplicated the automatic index backing
+`UNIQUE(cluster_id, epoch)`. The uniqueness constraint and separate
+`idempotency_key` uniqueness are preserved.
+
+### Index catalog
+
+Constraint-backed indexes are created by SQLite for primary keys and
+unique constraints; their `sqlite_autoindex_*` names are not part of
+the porting contract. The named indexes below are explicit.
+
+| Index | Ordered columns | Predicate | Unique? | Supported query / purpose | Kind |
+|---|---|---|---|---|---|
+| `idx_observations_cluster` | `cluster_id` | — | No | Cluster membership, evidence deadline, member retirement. | Performance |
+| `idx_observations_unclustered` | `status, cluster_id, created_at, id` | — | No | Pending work: `status='active' AND cluster_id IS NULL ORDER BY created_at,id`. | Performance |
+| `idx_observations_active_created` | `created_at, id` | `status='active'` | No | Ordered active-observation reads/searches without scanning retired rows or temp-sorting. Routine SQL names it with `INDEXED BY`, because SQLite otherwise prefers the pending index on `status` plus a temp sort. | Performance |
+| `idx_observations_external_history` | `external_namespace, external_link_id, created_at, id` | both key columns `IS NOT NULL` | No | One key's complete history, stale-delivery cutoff, archive chain, reuse checks. | Performance |
+| `idx_clusters_decision` | `decision_state, status` | — | No | Awaiting-judgment prefilter (`decision_state='awaiting' AND status!='expired'`). | Performance |
+| `idx_clusters_active_updated` | `updated_at DESC, id` | `status!='expired'` | No | Cluster listing/summaries in stored order without retired rows or temp sort. | Performance |
+| `active_external_identity` | `external_namespace, external_link_id` | `status='active'` and both key columns `IS NOT NULL` | Yes | Enforces at most one active owner per external key; also supports active-owner lookup. | Constraint |
+
+Table constraints additionally enforce observation/cluster/dispatch/
+operation primary keys, `clusters.guid` uniqueness,
+`dispatches.idempotency_key` uniqueness, and
+`UNIQUE(dispatches.cluster_id, dispatches.epoch)`. That last
+constraint-backed index is the dispatch-by-cluster/epoch access path;
+no redundant ordinary index is kept.
+
+Stored `status` is only a prefilter. Ownership, suppression, and
+elapsed-deadline checks still run before ranking, limits, counts,
+pagination, and completeness, including when no sweep has recorded
+expiry. A scan of the active set is acceptable; retired history is
+kept out of routine queries. No speculative per-field indexes, search
+infrastructure, or extra tables are introduced.
+
 
 SQLite reports primary-key columns as nullable in `PRAGMA table_info`
 for historical reasons; the primary-key constraint still applies.
@@ -127,8 +248,8 @@ its owning cluster, and event `object_id` names the audited object.
 | `repository`, `revision`, `path` | nullable | Optional location core. |
 | `location_kind`, `line_range`, `symbol`, `task_context` | nullable | Optional location/context extras. `line_range` may be JSON text. |
 | `external_namespace`, `external_link_id` | nullable, both-or-neither | Optional composite producer identity. Unique only among active rows. |
-| `created_at` | NOT NULL | Observation creation/source timestamp; preserved on external refresh. |
-| `confirmed_at` | nullable in schema, backfilled | Latest qualifying source-confirmation time. Ordinary traces use creation time; external rescans advance only this freshness field. |
+| `created_at` | NOT NULL | Row creation/receipt timestamp unless the writer supplied a creation time; preserved on external refresh. Delivery time alone does not prove post-outcome evidence. |
+| `confirmed_at` | nullable in schema, backfilled | Source-confirmation time. Ordinary traces fall back to `created_at` when no confirmation is supplied; external rescans advance only this mutable freshness field and never count as recurrence evidence. |
 | `expired_at` | nullable | Effective expiry deadline when retirement is recorded. |
 
 ### `clusters`
@@ -195,7 +316,7 @@ its owning cluster, and event `object_id` names the audited object.
 | `kind` | nullable | Executor-internal `create`, `join`, `dispatch`, or `defer`. |
 | `payload_json` | nullable | Submitted operation payload for audit/retry. |
 | `status` | nullable | `pending`, `applied`, `already_applied`, or `rejected`. |
-| `result_json` | nullable | Durable receipt. Model-visible replay strips expired cluster/observation/workflow identity. |
+| `result_json` | nullable | Durable receipt. Model-visible replay strips expired cluster/observation/workflow identity from receipts and the returned local-ref map; the durable row remains for audit/idempotence. |
 | `created_at`, `updated_at` | nullable | Receipt creation/update times. |
 
 ### `events`
@@ -211,9 +332,15 @@ its owning cluster, and event `object_id` names the audited object.
 
 ## Timestamp sources
 
-- Evidence time is observation `confirmed_at` (or `created_at` for
-  legacy rows). It is source time, not receipt time for external
-  rescans.
+- Evidence time is observation `confirmed_at`, falling back to
+  `created_at` for ordinary/legacy rows without a confirmation. It
+  is source time, not delivery/receipt time.
+- Post-outcome recurrence counts only ordinary, non-externally-keyed
+  member observations whose evidence time is **strictly later** than
+  terminal `outcome_at`: one after `no_action`, two after `done`.
+  Earlier or equal confirmation contributes zero even if delivered
+  after cooldown. An external rescan advances mutable freshness only
+  and contributes zero.
 - Cluster `expires_at` is latest qualifying member evidence + TTL.
 - Terminal suppression is actual dispatch `outcome_at` + window.
 - Effective expiry is the later deadline when unprotected.
@@ -244,6 +371,28 @@ Each logical `submit_decisions` operation and its receipt commit
 together. A rejected operation leaves no partial assignment,
 reservation, or workflow; only its rejected receipt is durable.
 
+## Lifecycle walkthrough: one knob
+
+Dates are in 2027 at the same UTC time. The external key is
+`knob-removal` + `enable_legacy_scheduler`.
+
+| When | Rows and timestamps that change | What does not change |
+|---|---|---|
+| Jan 1 intake | One keyed `observations` row (`created_at=confirmed_at=Jan 1`, `status='active'`), one dedicated `clusters` row (`decision_state='awaiting'`, evidence `expires_at=Apr 1`), assignment `observations.cluster_id`, creation events. | No dispatch or workflow yet; support is one. |
+| Jan 1 dispatch | One `dispatches` row epoch 1 with frozen member IDs/title/rationale/idempotency key; cluster reserved fields, then workflow ownership when the remote ID is recorded; reservation/dispatch events. | Observation text, confirmation, and evidence deadline. |
+| Jan 3 scanner refresh | Keyed observation `confirmed_at` advances Jan 1 → Jan 3; cluster evidence `expires_at` advances Apr 1 → Apr 3; refresh event. | Original text/source/`created_at`, membership, reinforcement, distinct authors, workflow, and decision state. Refresh is freshness, not support. |
+| Jan 5 closure | Dispatch and cluster record `completed[no_action]`, `outcome_at=Jan 5`, reason, and `cooldown_until=Feb 4`; outcome event. | Evidence deadline remains Apr 3. The cluster remains matchable during cooldown. |
+| Feb 10 late delivery | An ordinary observation confirmed Jan 3 is inserted with receipt/creation time Feb 10 and joins the cluster; membership, reinforcement/authors, and awaiting decision state update; join event. | Recurrence credit remains zero because Jan 3 is not strictly after Jan 5. Dispatch is rejected with no new reservation, despite delivery after cooldown. |
+| Apr 3 expiry | Effective expiry is Apr 3, the later of evidence deadline Apr 3 and cooldown Feb 4. Reads exclude the cluster/members immediately; a sweep records cluster/member `status='expired'`, decision state, and `expired_at=Apr 3`, plus expiry events. | IDs, text, membership, dispatch epoch 1, outcome, receipts, and events remain as archive history. |
+| May 10 reappearance | A fresh keyed confirmation after the Apr 3 cutoff inserts a **new** observation and dedicated cluster under the same external key, with new events and `decision_state='awaiting'`. | Old support, outcome, cooldown, and epoch do not transfer; first dispatch of the new cluster is epoch 1. |
+
+Why scanner refresh never adds support: the scanner is reconfirming
+the same source item, not supplying an independent trace. Counting
+each rescan would let one producer manufacture reinforcement and
+post-outcome recurrence by repeating itself. Refresh therefore keeps
+the signal visible while the condition is reconfirmed, but only
+independent ordinary observations can reinforce or satisfy recurrence.
+
 ## Migration
 
 Opening a pre-lifecycle database:
@@ -254,8 +403,12 @@ Opening a pre-lifecycle database:
 3. if the old lifetime `UNIQUE(external_namespace, external_link_id)`
    table constraint exists, rebuilds `observations` without it,
    preserving every row and legacy extra columns;
-4. creates the active-only partial unique index;
-5. leaves legacy tables/rows and historical dispatches/events intact.
+4. creates the active-only partial unique index and the performance
+   indexes in the catalog above, with identical definitions on
+   migration and every reopening;
+5. drops redundant `idx_dispatches_cluster` if present, preserving
+   `UNIQUE(cluster_id, epoch)` and idempotency-key uniqueness;
+6. leaves legacy tables/rows and historical dispatches/events intact.
 
 A legacy expired cluster whose members still say `active` is cleaned
 up by expiry/intake before key reuse, so the partial index cannot

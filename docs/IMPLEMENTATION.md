@@ -61,9 +61,12 @@ The SQLite schema has five tables:
 - `consolidation_operations` — batch operation receipts;
 - `events` — append-only audit history.
 
-See [Database](DATABASE.md) for the actual schema, every column,
-defaults/nullability, indexes, status values, timestamp sources,
-transaction boundaries, row changes, and migration.
+See [Database](DATABASE.md), the authoritative database guide, for
+the diagram, exact schema, every column, defaults/nullability, index
+catalog, status values, timestamp sources, transaction boundaries,
+row-level lifecycle walkthrough, and migration. Routine queries
+prefilter retired rows in SQL; stored status never replaces the
+effective ownership/suppression/deadline checks.
 
 New databases have no cluster-relationship table. Opening a
 pre-simplification database leaves any legacy competition table and
@@ -201,7 +204,10 @@ Each logical operation and its receipt commit together in one
 transaction: a rejected operation leaves no partial change (a
 failed two-observation create assigns neither observation).
 Re-submitting an applied batch returns `already_applied` receipts
-and replays no side effect. Re-submitting a rejected or pending
+and replays no side effect. Local reference resolution stays inside
+the executor; the returned ref map contains only mappings to
+currently active clusters, so replay after expiry cannot leak a
+retired cluster ID through receipts or the model-facing summary. Re-submitting a rejected or pending
 operation retries it under the same identity and completes it
 exactly once. A failed create blocks its dependents without
 blocking independent operations.
@@ -209,7 +215,10 @@ blocking independent operations.
 Dispatch eligibility is checked at dispatch time: decision scope
 (selected awaiting cluster, or one created/joined with new evidence
 in the pass), active lifecycle, cooldown, post-outcome recurrence,
-and one open workflow per cluster across retries. An expired or
+and one open workflow per cluster across retries. Recurrence counts
+ordinary evidence confirmed strictly after the terminal outcome
+(one after `no_action`, two after `done`); late delivery of
+earlier/equal evidence and external rescans contribute zero. An expired or
 out-of-scope cluster cannot launch work. Stale join/dispatch/defer
 operations fail without partial mutation and must be replanned
 against the active set; receipts and reservation recovery remain

@@ -197,7 +197,10 @@ recurrence, expired exact-match filtering before ranking/limit/
 totals/context, direct-ID unavailability, resumed-context exclusion,
 pending-observation backlog expiry, external weekly refresh/silence/
 late delivery/reuse, simultaneous imports, migrated-database key
-reuse, and receipt replay stripping expired identity. These are
+reuse, receipt replay stripping expired identity from the entire
+response and summary while preserving an active control ref,
+recurrence counted from source confirmation strictly after closure,
+and routine index/query-plan checks with many retired rows. These are
 executor/store behavior tests, not inference or workflow-outcome
 evidence. Local-model acceptance fixtures also passed after the
 lifecycle change (small 3 calls, large 5 calls, hash embeddings).

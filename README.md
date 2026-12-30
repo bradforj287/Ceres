@@ -143,8 +143,9 @@ scaffolding, explicitly non-semantic.
 
 - [Design](docs/DESIGN.md) — concepts, invariants, active-only
   lifecycle, and what Ceres Lite deliberately does not own.
-- [Database](docs/DATABASE.md) — actual five-table schema, data
-  dictionary, timestamps, transactions, and migration.
+- [Database](docs/DATABASE.md) — authoritative five-table schema,
+  diagram, index catalog, data dictionary, lifecycle walkthrough,
+  timestamps, transactions, and migration.
 - [Implementation guide](docs/IMPLEMENTATION.md) — code map, a
   worked trace, restart/retry/expiry behavior, and what to replace
   when porting.
